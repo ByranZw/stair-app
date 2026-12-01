@@ -149,3 +149,117 @@ test('全部账户自由资金为正仍揭示单账户缺口，其他账户余�
   assert.equal(b.shortfall, '0.00')
   assert.equal(b.plans.length, 0)
 })
+
+test('资金流水包括卖出全额回款和手续费，合计等于现金且不把预留作为支出', async () => {
+  const { cashMovements } = await import('../src/domain/capital')
+  let book = capitalBook()
+  book = recordTrade(book, {
+    ...entry('sell', '1000'),
+    id: 'sale',
+    date: '2026-01-03',
+    price: '1.2',
+    fee: '2',
+  })
+  book.cashFlows = [
+    { id: 'out', accountId: 'a', date: '2026-01-04', amount: '500', side: 'out', sequence: 3 },
+  ]
+  book.trades.push({
+    ...entry('buy', ''),
+    id: 'pending2',
+    status: 'pending',
+    date: '2026-01-05',
+    price: '',
+    pendingAmount: '3000',
+  })
+  const view = projectBook(book)
+  const rows = cashMovements(book, view, 'a')
+  assert.equal(rows.find((r) => r.id === 'sale')!.amount, '1198.00')
+  assert.equal(rows.find((r) => r.id === 'buy')!.amount, '-20000.00')
+  assert.equal(rows.find((r) => r.id === 'out')!.amount, '-500.00')
+  assert.equal(
+    rows.some((r) => r.id === 'pending2'),
+    false,
+  )
+  assert.equal(rows.reduce((sum, row) => sum + Number(row.amount), 0).toFixed(2), view.cash.a)
+})
+
+test('资金流水按账户隔离，原币交易使用实际人民币净额而非最新汇率', async () => {
+  const { cashMovements } = await import('../src/domain/capital')
+  const book = emptyBook()
+  book.accounts = ['a', 'b'].map((id) => ({
+    id,
+    name: id,
+    date: '2026-01-01',
+    openingCash: '1000',
+  }))
+  book.instruments = [
+    {
+      id: 'STOCK:us:AAPL',
+      code: 'AAPL',
+      name: '苹果',
+      type: 'STOCK',
+      market: 'us',
+      currency: 'USD',
+    },
+  ]
+  book.openings = [
+    {
+      id: 'opening',
+      accountId: 'a',
+      instrumentId: 'STOCK:us:AAPL',
+      date: '2026-01-01',
+      qty: '10',
+      totalCost: '500',
+    },
+  ]
+  book.trades = [
+    {
+      ...entry('sell', '2'),
+      id: 'us-sale',
+      planId: undefined,
+      instrumentId: 'STOCK:us:AAPL',
+      settlementAmount: '1405.32',
+      price: '100',
+      fee: '5',
+    },
+  ]
+  const view = projectBook(book)
+  const rows = cashMovements(book, view, 'a')
+  assert.equal(rows.length, 2)
+  assert.equal(rows.find((r) => r.kind === 'trade')!.amount, '1405.32')
+  assert.equal(cashMovements(book, view, 'b').length, 1)
+  assert.equal(
+    cashMovements(book, view)
+      .reduce((sum, row) => sum + Number(row.amount), 0)
+      .toFixed(2),
+    '3405.32',
+  )
+})
+
+test('已确认现金分红按到账日计入，红利再投不虚增现金流水', async () => {
+  const { cashMovements } = await import('../src/domain/capital')
+  const book = capitalBook()
+  book.corporateActions = [
+    {
+      id: 'div',
+      accountId: 'a',
+      instrumentId: 'FUND:110022',
+      date: '2026-01-03',
+      cashDate: '2026-01-04',
+      type: 'dividend',
+      status: 'confirmed',
+      referenceQty: '20000',
+      cashPerShare: '0.01',
+      cashAmount: '200',
+      ratio: '0',
+      addedQty: '0',
+      source: '手动',
+      orderConfirmed: true,
+    },
+  ]
+  const view = projectBook(book)
+  const rows = cashMovements(book, view)
+  assert.equal(rows[0].kind, 'dividend')
+  assert.equal(rows[0].date, '2026-01-04')
+  assert.equal(rows.reduce((sum, row) => sum + Number(row.amount), 0).toFixed(2), view.cash.a)
+})

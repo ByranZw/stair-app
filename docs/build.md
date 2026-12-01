@@ -53,7 +53,7 @@ python3 scripts/build-android.py \
   --pack-tools /path/to/HBuilderX/plugins/app-safe-pack \
   --signing-config /private/path/signing.local.json \
   --java /path/to/java17/bin/java \
-  --output dist/release/apk/stair-0.1.15-arm64.apk
+  --output dist/release/apk/stair-0.1.16-arm64.apk
 ```
 
 签名 JSON 放在仓库外，包含 `storeFile`、`alias`、`storePassword`、`keyPassword`。其中 `storeFile` 指向本机密钥库，密码由脚本通过环境变量传给签名工具。
@@ -75,7 +75,7 @@ python3 scripts/build-android.py \
 
 ## GitHub应用内更新发布契约
 
-- 固定仓库 `ByranZw/stair-app`，正式标签 `v0.1.15` 等三段整数，APK命名 `stair-0.1.15-arm64.apk`，版本码必须递增。
+- 固定仓库 `ByranZw/stair-app`，正式标签 `v0.1.16` 等三段整数，APK命名 `stair-0.1.16-arm64.apk`，版本码必须递增。
 - 上传签名APK、SHA256SUMS和 `update.json` 后设为latest，检查GitHub资产的 `digest` 为实际SHA-256；清单复用GitHubRelease字段，必须包含正式标签、固定Release链接、APK准确大小/URL及 `sha256:摘要`。App优先从固定latest附件地址读取清单，仅404时回退公共API；无需更新服务器或令牌。
 - 工程只新增 `REQUEST_INSTALL_PACKAGES` 用户授权权限，仍排除特权 `INSTALL_PACKAGES`、电话、媒体和全盘存储权限；重建脚本将申请权限加入原生Manifest，不只修改资源配置。
 - 下载保存在应用私有更新目录，新下载清理旧残留；取消/超时/校验失败删除临时文件。源文件、签名私钥、APK、工具链均不进入源码提交。

@@ -209,7 +209,7 @@ function openWatchlist(): void {
       v-if="bookState.data.accounts.length"
       :hidden="hidden"
       :market="portfolio.assets.minus(portfolio.cash).toString()"
-      @funding="actions?.open('funding')"
+      @funding="actions?.openCapital()"
       @accounts="actions?.open('accounts')"
     />
     <template v-if="bookState.data.accounts.length">

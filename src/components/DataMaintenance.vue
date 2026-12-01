@@ -19,6 +19,7 @@ import {
 import { readFormDraft, saveFormDraft, clearFormDraft } from '../state/form-drafts'
 import { useDialog } from '../composables/useDialog'
 import { showToast } from '../state/feedback'
+const emit = defineEmits<{ 'editor-closed': [] }>()
 
 /** 数量按原始标的类别展示，股票使用股、积存金使用克。 */
 function recordUnit(id: string): string {
@@ -241,7 +242,11 @@ async function remove(next: 'openings' | 'cash', id: string): Promise<void> {
 function removeCurrent(): void {
   if (baseline.value) void remove(kind.value, baseline.value.id)
 }
-defineExpose({ open, editOpening })
+/** 资金管理可直接核对所选转入转出，沿用原草稿及并发版本保护。 */
+function editCash(id: string): void {
+  edit('cash', id)
+}
+defineExpose({ open, editOpening, editCash })
 </script>
 <template>
   <BottomSheet v-model="visible" title="数据管理" :tab-page="props.tabPage">
@@ -306,6 +311,7 @@ defineExpose({ open, editOpening })
     :title="kind === 'openings' ? '修改初始持仓' : '修改资金流水'"
     :tab-page="props.tabPage && !visible"
     @update:model-value="dismiss"
+    @closed="emit('editor-closed')"
   >
     <view class="maintenance-form">
       <view class="field"

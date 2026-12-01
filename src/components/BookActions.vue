@@ -5,6 +5,8 @@ import AppPicker from './AppPicker.vue'
 import InstrumentSearchSheet from './InstrumentSearchSheet.vue'
 import { computed, reactive, ref, onBeforeUnmount, watch, nextTick } from 'vue'
 import DataMaintenance from './DataMaintenance.vue'
+import CapitalManagement from './CapitalManagement.vue'
+import type { CashMovement } from '../domain/capital'
 import BottomSheet from './BottomSheet.vue'
 import SwipeRecord from './SwipeRecord.vue'
 import { saveFormDraft, readFormDraft, clearFormDraft } from '../state/form-drafts'
@@ -118,6 +120,10 @@ function dismiss(value: boolean): void {
   if (value || saving.value) return
   try {
     retainDraft()
+    if (capitalReturn) {
+      returnToCapital()
+      return
+    }
     salePriceRequest++
     loadingSalePrice.value = false
     visible.value = false
@@ -229,6 +235,9 @@ const realizedTotal = computed(() =>
     new D(0),
   ),
 )
+const capitalManagement = ref(false)
+let capitalReturn = false
+let cashEditorReturn = false
 const fundingAccount = ref('')
 const funding = computed(() =>
   summarizeCapital(bookState.data, projection.value, fundingAccount.value),
@@ -268,6 +277,46 @@ function createFundingPlan(): void {
 function editFundingPlan(id: string): void {
   const plan = bookState.data.plans.find((p) => p.id === id)!
   open('plan', plan.instrumentId, 'buy', id)
+}
+/** 编辑结束回到资金管理，保留原资金规划账户范围。 */
+function returnToCapital(): void {
+  capitalReturn = false
+  mode.value = 'funding'
+  error.value = ''
+  visible.value = true
+  capitalManagement.value = true
+}
+/** 新建与调整预算共用原计划表单，不把预算分配记作真实现金支出。 */
+function manageCapitalPlan(id: string): void {
+  capitalManagement.value = false
+  capitalReturn = true
+  if (id) editFundingPlan(id)
+  else createFundingPlan()
+}
+/** 资金规划范围仅影响此次录入，不能偷偷切换首页全局账户。 */
+function manageCapitalCash(): void {
+  capitalManagement.value = false
+  capitalReturn = true
+  const accountId = fundingAccount.value || accounts.value[0]?.id || ''
+  if (!open('cash', '', 'buy', '', 'funding:' + accountId)) form.accountId = accountId
+}
+/** 现金来源直达对应维护页；成交核对仍使用完整交易详情。 */
+function manageMovement(row: CashMovement): void {
+  capitalManagement.value = false
+  if (row.kind === 'cash') {
+    cashEditorReturn = true
+    maintenance.value?.editCash(row.id)
+    return
+  }
+  capitalReturn = true
+  if (row.kind === 'opening') open('edit-account', row.accountId)
+  else showRecord(row.id)
+}
+/** 维护编辑器完成退场后恢复管理，关闭、保存、删除共用同一返回点。 */
+function finishCapitalCashEdit(): void {
+  if (!cashEditorReturn) return
+  cashEditorReturn = false
+  capitalManagement.value = true
 }
 const titles: Record<string, string> = {
   accounts: '选择账户',
@@ -887,7 +936,8 @@ async function submit(): Promise<void> {
     }
     clearFormDraft(draftKey)
     draftKey = ''
-    visible.value = false
+    if (capitalReturn) returnToCapital()
+    else visible.value = false
     showToast(savedMessage)
   } catch (e) {
     error.value = e instanceof Error ? e.message : '保存失败，请保留输入'
@@ -944,7 +994,12 @@ async function removeRecord(id: string): Promise<void> {
     saving.value = false
   }
 }
-defineExpose({ open, showRecord, removeRecord })
+/** 首页未分配金额直达资金管理，下层保留完整预算概览作为返回页。 */
+function openCapital(): void {
+  open('funding')
+  capitalManagement.value = true
+}
+defineExpose({ open, openCapital, showRecord, removeRecord })
 </script>
 <template>
   <BottomSheet
@@ -999,11 +1054,14 @@ defineExpose({ open, showRecord, removeRecord })
           ><view class="metric-value num">{{ formatMoney(metric[1]) }}</view></view
         >
       </view>
-      <view class="capital-free" :class="Number(funding.free) < 0 ? 'down' : 'blue'"
-        >{{ Number(funding.free) < 0 ? '预算缺口' : '未分配资金' }} ¥{{
-          formatMoney(Math.abs(Number(funding.free)))
-        }}</view
-      >
+      <button class="capital-free capital-manage" @click="capitalManagement = true">
+        <text :class="Number(funding.free) < 0 ? 'down' : 'blue'"
+          >{{ Number(funding.free) < 0 ? '预算缺口' : '未分配资金' }} ¥{{
+            formatMoney(new D(funding.free).abs())
+          }}</text
+        >
+        <text class="capital-manage-link">管理 ›</text>
+      </button>
       <view
         v-if="funding.accounts.length > 1 && Number(funding.shortfall) > 0"
         class="capital-account-shortfall"
@@ -1538,7 +1596,14 @@ defineExpose({ open, showRecord, removeRecord })
       </template>
     </template>
   </BottomSheet>
-  <DataMaintenance ref="maintenance" />
+  <CapitalManagement
+    v-model="capitalManagement"
+    :account-id="fundingAccount"
+    @plan="manageCapitalPlan"
+    @cash="manageCapitalCash"
+    @movement="manageMovement"
+  />
+  <DataMaintenance ref="maintenance" @editor-closed="finishCapitalCashEdit" />
   <InstrumentSearchSheet
     v-model="selectingInstrument"
     :items="items"
@@ -1628,5 +1693,18 @@ defineExpose({ open, showRecord, removeRecord })
   font-size: 13px;
   color: #3456db;
   margin: 0;
+}
+.capital-manage {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+}
+.capital-manage-link {
+  flex-shrink: 0;
+  color: #3456db;
+  font-size: 13px;
 }
 </style>

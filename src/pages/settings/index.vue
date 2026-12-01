@@ -73,7 +73,7 @@ async function checkGold() {
         <text>检查更新</text><text class="muted">GitHub 正式版 ›</text>
       </button></view
     >
-    <view class="version-note">拾阶 STAIR · 0.1.15</view>
+    <view class="version-note">拾阶 STAIR · 0.1.16</view>
     <BookActions ref="actions" tab-page /><DataMaintenance ref="maintenance" tab-page /><AppToast />
     <BottomSheet v-model="sheet" :title="section" tab-page :contained="section === '数据备份'">
       <template v-if="section === '默认投资策略'"

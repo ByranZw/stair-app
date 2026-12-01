@@ -111,3 +111,66 @@ export function summarizeCapital(
     ),
   }
 }
+
+/** 现金流水只展示已入账收支，计划预留和持仓导入不产生虚构资金。 */
+export interface CashMovement {
+  id: string
+  accountId: string
+  date: string
+  title: string
+  amount: string
+  kind: 'opening' | 'cash' | 'trade' | 'dividend'
+  sequence: number
+}
+
+/** 复用成交净额投影，包含全额卖出回款及现金分红，不重复扣费或按最新汇率重算。 */
+export function cashMovements(book: Book, projection: Projection, accountId = ''): CashMovement[] {
+  const rows: CashMovement[] = book.accounts.map((a) => ({
+    id: a.id,
+    accountId: a.id,
+    date: a.date,
+    title: '初始现金',
+    amount: a.openingCash,
+    kind: 'opening',
+    sequence: 0,
+  }))
+  for (const row of book.cashFlows)
+    rows.push({
+      id: row.id,
+      accountId: row.accountId,
+      date: row.date,
+      title: row.side === 'in' ? '现金转入' : '现金转出',
+      amount: new D(row.amount).mul(row.side === 'in' ? 1 : -1).toFixed(2),
+      kind: 'cash',
+      sequence: row.sequence,
+    })
+  for (const row of book.trades.filter((t) => t.status === 'confirmed')) {
+    const net = projection.trades[row.id].net
+    rows.push({
+      id: row.id,
+      accountId: row.accountId,
+      date: row.date,
+      title: `${row.side === 'buy' ? '买入支出' : '卖出回款'} · ${book.instruments.find((i) => i.id === row.instrumentId)!.name}`,
+      amount: new D(net).mul(row.side === 'buy' ? -1 : 1).toFixed(2),
+      kind: 'trade',
+      sequence: row.sequence,
+    })
+  }
+  for (const row of book.corporateActions || []) {
+    if (row.status !== 'confirmed' || row.type !== 'dividend') continue
+    rows.push({
+      id: row.id,
+      accountId: row.accountId,
+      date: row.cashDate || row.date,
+      title: `现金分红 · ${book.instruments.find((i) => i.id === row.instrumentId)!.name}`,
+      amount: money(row.cashAmount),
+      kind: 'dividend',
+      sequence: 0,
+    })
+  }
+  return rows
+    .filter((row) => !accountId || row.accountId === accountId)
+    .sort(
+      (a, b) => b.date.localeCompare(a.date) || b.sequence - a.sequence || a.id.localeCompare(b.id),
+    )
+}
