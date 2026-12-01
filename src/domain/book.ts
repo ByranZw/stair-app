@@ -37,6 +37,8 @@ export interface Trade {
   inputAmount?: string
   /** 黄金最后编辑的换算依据；重新打开更正时沿用。 */
   inputBasis?: '克' | '元'
+  /** 比例仅为录入时快照；重放始终使用已保存qty，不随持仓变化重算。 */
+  saleBasis?: { percent: string; holdingQty: string }
   applicationDate?: string
   corrections?: TradeCorrection[]
 }

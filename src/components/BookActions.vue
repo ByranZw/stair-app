@@ -3,7 +3,7 @@ import { currencyOf, instrumentUnit, isForeign, quoteCnyValue } from '../domain/
 import { formatDateTime } from '../domain/display-time'
 import AppPicker from './AppPicker.vue'
 import InstrumentSearchSheet from './InstrumentSearchSheet.vue'
-import { computed, reactive, ref, onBeforeUnmount, watch } from 'vue'
+import { computed, reactive, ref, onBeforeUnmount, watch, nextTick } from 'vue'
 import DataMaintenance from './DataMaintenance.vue'
 import BottomSheet from './BottomSheet.vue'
 import SwipeRecord from './SwipeRecord.vue'
@@ -27,7 +27,9 @@ import {
   cancelPending,
   newId,
 } from '../state/book'
-import { watchState, addInstrument } from '../state/watchlist'
+import { recordTrade, projectBook } from '../domain/ledger'
+import { saleHolding, saleQuantity, salePrice } from '../domain/sale-entry'
+import { watchState, addInstrument, loadMoreHistory } from '../state/watchlist'
 import type { Instrument } from '../domain/market'
 import type { Account, Plan, Trade } from '../domain/book'
 import { positionKey } from '../domain/book'
@@ -56,6 +58,9 @@ const form = reactive({
   cash: '0',
   date: today(),
   time: '',
+  sellMode: 'quantity',
+  sellPercent: '',
+  saleBasis: undefined as Trade['saleBasis'],
   qty: '',
   price: '',
   settlementAmount: '',
@@ -113,6 +118,8 @@ function dismiss(value: boolean): void {
   if (value || saving.value) return
   try {
     retainDraft()
+    salePriceRequest++
+    loadingSalePrice.value = false
     visible.value = false
   } catch {
     showToast('草稿保存失败，请保留当前输入后重试')
@@ -278,6 +285,155 @@ const titles: Record<string, string> = {
 const title = computed(() =>
   mode.value === 'trade' && correctionId.value ? '修改交易' : titles[mode.value] || '我的账户',
 )
+let openingEntry = false
+const saleError = ref('')
+const salePriceHint = ref('')
+const loadingSalePrice = ref(false)
+let salePriceRequest = 0
+const saleBoundary = computed(() => ({
+  id: tradeId.value,
+  accountId: form.accountId,
+  instrumentId: form.instrumentId,
+  date: form.date,
+  time: form.time,
+  sequence: bookState.data.trades.find((t) => t.id === tradeId.value)?.sequence || Date.now(),
+}))
+const holdingBeforeSale = computed(() => {
+  try {
+    return saleHolding(bookState.data, saleBoundary.value)
+  } catch {
+    return '0'
+  }
+})
+/** 换算只改变当前草稿；已保存成交始终按固定数量重放。 */
+function calculateSale(): void {
+  if (mode.value !== 'trade' || form.side !== 'sell' || form.sellMode !== 'percent') return
+  saleError.value = ''
+  form.qty = ''
+  form.saleBasis = undefined
+  if (!form.sellPercent) return
+  try {
+    form.qty = saleQuantity(holdingBeforeSale.value, form.sellPercent)
+    form.saleBasis = { percent: form.sellPercent, holdingQty: holdingBeforeSale.value }
+    form.goldMode = '克'
+    recalculateGold()
+  } catch (e) {
+    saleError.value = (e as Error).message
+  }
+}
+/** 快捷比例与键入走相同换算，避免两套基数。 */
+/** uni输入事件转换为比例文本，保留未完成的小数输入。 */
+function inputSalePercent(event: Event): void {
+  setSalePercent((event as unknown as { detail: { value: string } }).detail.value)
+}
+/** 快捷按钮和输入复用比例换算。 */
+function setSalePercent(value: string): void {
+  form.sellPercent = value
+  calculateSale()
+}
+/** 仅用户进入比例模式时主动查价；异步返回须匹配上下文且未被手改。 */
+async function fillSalePrice(): Promise<void> {
+  const request = ++salePriceRequest
+  const item = instrument.value
+  if (!item || form.side !== 'sell' || form.sellMode !== 'percent') return
+  salePriceHint.value = ''
+  if (item.type === 'GOLD') return
+  const date = form.date
+  const original = form.price
+  loadingSalePrice.value = true
+  try {
+    let cached = watchState.cache[item.id]
+    let price = salePrice(item, date, cached?.history, cached?.quote)
+    if (!price) {
+      await loadMoreHistory(item)
+      cached = watchState.cache[item.id]
+      price = salePrice(item, date, cached?.history, cached?.quote)
+    }
+    if (
+      request !== salePriceRequest ||
+      form.instrumentId !== item.id ||
+      form.date !== date ||
+      form.side !== 'sell' ||
+      form.sellMode !== 'percent' ||
+      form.price !== original
+    )
+      return
+    if (price) {
+      form.price = price
+      salePriceHint.value = item.type === 'FUND' ? '当日正式净值' : '当日收盘参考，可修改成交价'
+    } else
+      salePriceHint.value =
+        item.type === 'FUND' ? '暂无当日净值，可保存为待确认' : '暂无当日收盘价，请填写成交价'
+  } finally {
+    if (request === salePriceRequest) loadingSalePrice.value = false
+  }
+}
+/** 直接填数量与按比例互不覆盖；切换后保留已填写的数量及价格。 */
+function setSellMode(value: string): void {
+  form.sellMode = value
+  salePriceRequest++
+  loadingSalePrice.value = false
+  if (value !== 'percent') form.saleBasis = undefined
+  if (value === 'percent') {
+    if (instrument.value?.type !== 'GOLD') form.price = ''
+    calculateSale()
+    void fillSalePrice()
+  }
+}
+watch(
+  () => [form.accountId, form.instrumentId, form.date],
+  () => {
+    if (!openingEntry && visible.value && form.side === 'sell' && form.sellMode === 'percent') {
+      calculateSale()
+      salePriceRequest++
+      loadingSalePrice.value = false
+      form.price = ''
+      void fillSalePrice()
+    }
+  },
+)
+watch(
+  () => [form.time, bookState.data.revision],
+  () => {
+    if (!openingEntry && visible.value) calculateSale()
+  },
+)
+const saleAmount = computed(() => {
+  try {
+    return formatMoney(new D(form.qty).mul(form.price))
+  } catch {
+    return '—'
+  }
+})
+const saleNet = computed(() => {
+  try {
+    return formatMoney(new D(form.qty).mul(form.price).minus(form.fee || 0))
+  } catch {
+    return '—'
+  }
+})
+const salePnl = computed(() => {
+  try {
+    const input: Trade = {
+      ...saleBoundary.value,
+      side: 'sell',
+      status: 'confirmed',
+      qty: form.qty,
+      price: form.price,
+      fee: form.fee || '0',
+      pendingAmount: '',
+      orderConfirmed: true,
+    }
+    const prior = {
+      ...bookState.data,
+      trades: bookState.data.trades.filter((t) => t.id !== input.id),
+    }
+    const next = recordTrade(prior, input, true)
+    return formatMoney(projectBook(next).trades[input.id].realizedPnl || 0)
+  } catch {
+    return '—'
+  }
+})
 const goldHint = computed(() => {
   try {
     if (!form.price || new D(form.price).lte(0)) return '填写成交价后自动换算'
@@ -289,7 +445,20 @@ const goldHint = computed(() => {
   }
 })
 /** 同一入口优先恢复草稿与稳定成交ID；新录入才初始化，正式确认沿用原申请ID。 */
-function open(
+function open(...args: Parameters<typeof openEntry>): boolean {
+  openingEntry = true
+  salePriceRequest++
+  loadingSalePrice.value = false
+  try {
+    return openEntry(...args)
+  } finally {
+    void nextTick(() => {
+      openingEntry = false
+    })
+  }
+}
+/** 恢复整份草稿时暂不触发输入联动；调用者补齐编辑上下文后才恢复交互。 */
+function openEntry(
   next: string,
   itemId = '',
   side = 'buy',
@@ -320,7 +489,12 @@ function open(
   try {
     const draft = readFormDraft<EntryDraft>(draftKey)
     if (draft) {
-      Object.assign(form, draft.form, { settlementAmount: draft.form.settlementAmount || '' })
+      Object.assign(form, draft.form, {
+        settlementAmount: draft.form.settlementAmount || '',
+        sellMode: draft.form.sellMode || 'quantity',
+        sellPercent: draft.form.sellPercent || '',
+        saleBasis: draft.form.saleBasis,
+      })
       form.importInstrument = draft.form.importInstrument
       form.importCostMode = draft.form.importCostMode || 'total'
       form.importCost = draft.form.importCost ?? draft.form.totalCost ?? ''
@@ -353,6 +527,9 @@ function open(
     instrumentId: itemId || (next === 'import' ? '' : items.value[0]?.id || ''),
     date: today(),
     time: '',
+    sellMode: 'quantity',
+    sellPercent: '',
+    saleBasis: undefined,
     qty: '',
     price: '',
     settlementAmount: '',
@@ -416,6 +593,7 @@ function open(
 /** 下拉框按稳定ID更新；改变归属时清除旧计划，避免关联其他账户。 */
 function selectAccount(event: { detail: { value: string | number } }): void {
   settlePicker()
+  form.saleBasis = undefined
   form.accountId = accounts.value[Number(event.detail.value)].id
   form.planId = linkedPlans.value[0]?.id || ''
 }
@@ -428,6 +606,7 @@ function selectItem(event: { detail: { value: string | number } }): void {
 function chooseInstrument(item: Instrument): void {
   if (form.instrumentId === item.id) return
   if (mode.value === 'import') form.importInstrument = item
+  form.saleBasis = undefined
   form.instrumentId = item.id
   form.planId = linkedPlans.value[0]?.id || ''
   form.status = 'confirmed'
@@ -476,6 +655,8 @@ function recalculateGold(): void {
 }
 /** 克数输入优先；基金数量继续保留份额，不进入黄金换算。 */
 function setQty(event: Event): void {
+  form.sellMode = 'quantity'
+  form.saleBasis = undefined
   form.qty = (event as unknown as { detail: { value: string } }).detail.value
   if (instrument.value?.type === 'GOLD') {
     form.goldMode = '克'
@@ -484,12 +665,17 @@ function setQty(event: Event): void {
 }
 /** 按元录入以不含费金额为依据，克重由实际单价换算；核对克重可切回按克。 */
 function setGoldAmount(event: Event): void {
+  form.sellMode = 'quantity'
+  form.saleBasis = undefined
   form.goldAmount = (event as unknown as { detail: { value: string } }).detail.value
   form.goldMode = '元'
   recalculateGold()
 }
 /** 修改实际单价后沿用最后编辑的一侧，避免两项显示相互矛盾。 */
 function setPrice(event: Event): void {
+  salePriceRequest++
+  loadingSalePrice.value = false
+  salePriceHint.value = ''
   form.price = (event as unknown as { detail: { value: string } }).detail.value
   recalculateGold()
 }
@@ -497,16 +683,23 @@ function setPrice(event: Event): void {
 function setSide(side: string): void {
   if (form.side === side) return
   form.side = side
+  form.saleBasis = undefined
+  form.sellMode = 'quantity'
+  salePriceRequest++
+  loadingSalePrice.value = false
+  salePriceHint.value = ''
   if (instrument.value && isForeign(instrument.value)) form.settlementAmount = ''
   fillGoldPrice()
 }
 /** 日期确认后先完成选择面板退场，再允许提交下层表单。 */
 function setDate(event: { detail: { value: string } }): void {
+  form.saleBasis = undefined
   form.date = event.detail.value
   settlePicker()
 }
 /** 时间选择器同样存在关闭动画，不能在尚未收起时卸载。 */
 function setTime(event: { detail: { value: string } }): void {
+  form.saleBasis = undefined
   form.time = event.detail.value
   settlePicker()
 }
@@ -539,7 +732,9 @@ function confirmPending(): void {
   form.planId = row.planId || ''
   form.qty = row.side === 'sell' ? row.qty : ''
   form.fee = row.fee
+  form.saleBasis = row.saleBasis ? { ...row.saleBasis } : undefined
 }
+
 /** 沿用原成交ID编辑，原值留痕与账本重算由领域层完成。 */
 function editTrade(): void {
   const row = detail.value!
@@ -552,6 +747,7 @@ function editTrade(): void {
     date: row.date,
     time: row.time,
     qty: row.qty,
+    saleBasis: row.saleBasis ? { ...row.saleBasis } : undefined,
     price: row.price,
     settlementAmount: row.settlementAmount || '',
     fee: row.fee,
@@ -657,6 +853,10 @@ async function submit(): Promise<void> {
       }
       await savePlan(plan, instrument.value!)
     } else if (mode.value === 'trade') {
+      if (form.side === 'sell' && form.sellMode === 'percent') {
+        calculateSale()
+        if (saleError.value || !form.qty) throw new Error(saleError.value || '请填写卖出比例')
+      }
       const trade: Trade = {
         id: tradeId.value,
         accountId: form.accountId,
@@ -669,6 +869,7 @@ async function submit(): Promise<void> {
         sequence: bookState.data.trades.find((t) => t.id === tradeId.value)?.sequence || Date.now(),
         orderConfirmed: false,
         qty: form.qty,
+        ...(form.side === 'sell' && form.saleBasis ? { saleBasis: { ...form.saleBasis } } : {}),
         price: form.price,
         ...(instrument.value && isForeign(instrument.value)
           ? { settlementAmount: form.settlementAmount }
@@ -704,7 +905,7 @@ function accountName(id: string): string {
 }
 /** 记录价格只用于这笔成交的核对，不代表实时估值。 */
 function labelTrade(row: Trade): string {
-  return `${row.side === 'buy' ? '买入' : '卖出'}${row.status === 'pending' ? ' · 待确认' : row.status === 'cancelled' ? ' · 已撤销' : ''}`
+  return `${row.side === 'buy' ? '买入' : '卖出'}${row.saleBasis ? ' ' + row.saleBasis.percent + '%' : ''}${row.status === 'pending' ? ' · 待确认' : row.status === 'cancelled' ? ' · 已撤销' : ''}`
 }
 /** 申请展示已知金额，已确认成交展示账本重放后的净额。 */
 function tradeAmount(row: Trade): string {
@@ -1102,6 +1303,52 @@ defineExpose({ open, showRecord, removeRecord })
               待确认
             </button></view
           >
+          <template v-if="form.side === 'sell'">
+            <view class="chips">
+              <button
+                :class="{ active: form.sellMode !== 'percent' }"
+                @click="setSellMode('quantity')"
+              >
+                直接填数量
+              </button>
+              <button
+                :class="{ active: form.sellMode === 'percent' }"
+                @click="setSellMode('percent')"
+              >
+                按比例卖出
+              </button>
+            </view>
+            <template v-if="form.sellMode === 'percent'">
+              <label class="field"
+                >卖出比例（%）<input
+                  :value="form.sellPercent"
+                  type="digit"
+                  placeholder="输入卖出比例"
+                  @input="inputSalePercent"
+              /></label>
+              <view class="chips"
+                ><button
+                  v-for="pct in ['25', '50', '100']"
+                  :key="pct"
+                  :class="{ active: form.sellPercent === pct }"
+                  @click="setSalePercent(pct)"
+                >
+                  {{ pct === '100' ? '全部' : pct + '%' }}
+                </button></view
+              >
+              <view class="sub"
+                >卖出前持仓 {{ holdingBeforeSale }}
+                {{ instrument ? instrumentUnit(instrument) : '份' }}</view
+              >
+              <view v-if="saleError" class="error">{{ saleError }}</view>
+              <view v-if="instrument?.type !== 'GOLD'" class="sale-price-info">
+                <text class="sub">{{
+                  loadingSalePrice ? '正在获取当日价格…' : salePriceHint
+                }}</text>
+                <button class="text-btn" @click="fillSalePrice">获取当日价格</button>
+              </view>
+            </template>
+          </template>
           <view v-if="instrument?.type === 'GOLD'" class="chips"
             ><button
               v-for="unit in ['克', '元']"
@@ -1173,6 +1420,18 @@ defineExpose({ open, showRecord, removeRecord })
               v-model="form.fee"
               type="digit"
           /></label>
+          <view
+            v-if="form.side === 'sell' && form.qty && form.price && form.status === 'confirmed'"
+            class="gold-conversion"
+          >
+            <view class="metric-label">{{
+              instrument && isForeign(instrument) ? '原币成交金额' : '成交金额（元）'
+            }}</view>
+            <view class="metric-value">{{ saleAmount }}</view>
+            <view v-if="!instrument || !isForeign(instrument)" class="sub"
+              >净到账 {{ saleNet }} 元 · 本次盈亏 {{ salePnl }} 元</view
+            >
+          </view>
           <view v-if="form.status === 'confirmed'" class="field"
             >成交时间（可选）<AppPicker mode="time" :value="form.time" @change="setTime"
               ><view class="form-select">{{ form.time || '未填写' }}</view></AppPicker
@@ -1356,5 +1615,18 @@ defineExpose({ open, showRecord, removeRecord })
   font-size: 13px;
   line-height: 1.5;
   padding: 8px;
+}
+.sale-price-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 8px 0 16px;
+}
+.sale-price-info .text-btn {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: #3456db;
+  margin: 0;
 }
 </style>

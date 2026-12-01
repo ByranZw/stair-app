@@ -189,6 +189,11 @@ export function validateBook(book: Book): void {
       (trade.time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(trade.time))
     )
       throw new Error('交易状态或顺序格式无效')
+    if (trade.saleBasis) {
+      const pct = decimalInput(trade.saleBasis.percent, '卖出比例')
+      decimalInput(trade.saleBasis.holdingQty, '卖出前持仓')
+      if (trade.side !== 'sell' || pct.gt(100)) throw new Error('卖出比例需大于0且不超过100%')
+    }
     decimalInput(trade.fee, '手续费', 2, true)
     if (trade.status === 'confirmed') {
       decimalInput(trade.qty, '成交数量')
@@ -262,7 +267,11 @@ export function validatePlan(plan: Plan): void {
 }
 
 /** 按已录事实重放持仓、现金和盈利；现金可为负，不以验资或预算阻拦补记。图表不提前计入权益。 */
-export function projectBook(book: Book, throughDate?: string): Projection {
+export function projectBook(
+  book: Book,
+  throughDate?: string,
+  beforeTrade?: Pick<Trade, 'id' | 'accountId' | 'date' | 'time' | 'sequence'>,
+): Projection {
   validateBook(book)
   const result: Projection = { positions: {}, cash: {}, availableCash: {}, trades: {}, plans: {} }
   for (const account of book.accounts) result.cash[account.id] = money(account.openingCash)
@@ -276,14 +285,20 @@ export function projectBook(book: Book, throughDate?: string): Projection {
     }
   const confirmed = book.trades.filter((t) => t.status === 'confirmed')
   const dateOrder = new Set<string>()
-  for (const trade of confirmed) {
-    const group = confirmed.filter((t) => t.accountId === trade.accountId && t.date === trade.date)
+  const ordering = beforeTrade
+    ? [...confirmed.filter((t) => t.id !== beforeTrade.id), beforeTrade]
+    : confirmed
+  for (const trade of ordering) {
+    const group = ordering.filter((t) => t.accountId === trade.accountId && t.date === trade.date)
     if (group.length > 1 && group.some((t) => !t.time)) {
-      if (group.some((t) => !t.orderConfirmed))
+      if (!beforeTrade && group.some((t) => !('orderConfirmed' in t) || !t.orderConfirmed))
         throw new Error('同一账户同日有未填写时间的成交，请确认按记录顺序重放')
       dateOrder.add(`${trade.accountId}/${trade.date}`)
     }
   }
+  /** 预览和真实重放共用同日排序键，避免补录比例采用另一套时序。 */
+  const tradeKey = (row: Pick<Trade, 'accountId' | 'date' | 'time' | 'sequence'>) =>
+    `1/${dateOrder.has(`${row.accountId}/${row.date}`) ? String(row.sequence).padStart(12, '0') : row.time || '00:00'}/${row.sequence}`
   const events = [
     ...book.openings.map((row) => ({
       date: row.date,
@@ -295,7 +310,7 @@ export function projectBook(book: Book, throughDate?: string): Projection {
     })),
     ...confirmed.map((row) => ({
       date: row.date,
-      key: `1/${dateOrder.has(`${row.accountId}/${row.date}`) ? String(row.sequence).padStart(12, '0') : row.time || '00:00'}/${row.sequence}`,
+      key: tradeKey(row),
       opening: undefined,
       action: undefined as CorporateAction | undefined,
       trade: row,
@@ -336,7 +351,15 @@ export function projectBook(book: Book, throughDate?: string): Projection {
             ]),
       ]),
   ]
-    .filter((event) => !throughDate || event.date <= throughDate)
+    .filter(
+      (event) =>
+        (!throughDate || event.date <= throughDate) &&
+        (!beforeTrade ||
+          event.date < beforeTrade.date ||
+          (event.date === beforeTrade.date &&
+            event.key.localeCompare(tradeKey(beforeTrade)) < 0)) &&
+        (!beforeTrade || event.trade?.id !== beforeTrade.id),
+    )
     .sort((a, b) => a.date.localeCompare(b.date) || a.key.localeCompare(b.key))
   for (const event of events) {
     if (event.flow) {
@@ -607,7 +630,12 @@ export function correctTrade(book: Book, input: Trade, confirmOrder = false): Bo
     'inputAmount',
     'inputBasis',
   ] as const
-  if (fields.every((field) => old[field] === replacement[field])) return book
+  if (
+    fields.every((field) => old[field] === replacement[field]) &&
+    old.saleBasis?.percent === replacement.saleBasis?.percent &&
+    old.saleBasis?.holdingQty === replacement.saleBasis?.holdingQty
+  )
+    return book
   const { corrections, ...previous } = old
   replacement.corrections = [
     ...(corrections || []),
