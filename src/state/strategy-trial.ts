@@ -1,12 +1,11 @@
 import { computed, ref } from 'vue'
-import { assertBackupSize } from '../domain/backup'
+import { projectBook } from '../domain/ledger'
 import { D, money } from '../domain/money'
 import {
   planTrial,
   projectTrial,
   trialEstimatedFee,
   TRIAL_NAMES,
-  validateTrialSnapshot,
   type TrialAction,
   type TrialCode,
   type TrialEvent,
@@ -14,16 +13,21 @@ import {
   type TrialSnapshot,
 } from '../domain/strategy-trial'
 import type { StrategyTrial } from '../domain/strategy-trial-record'
-import { chooseBackupFile, saveBackupFile } from '../services/backup-file'
+import {
+  buildTrialAccountPreview,
+  TRIAL_INSTRUMENT_IDS,
+  type TrialAccountPreview,
+} from '../domain/strategy-trial-account'
+import { saveBackupFile } from '../services/backup-file'
 import {
   fetchTrialMarket,
   fetchTrialSessions,
   type TrialMarket,
 } from '../services/strategy-trial-market'
-import { bookState, exportBook, initializeBook, newId, updateBook } from './book'
+import { bookState, exportBook, initializeBook, newId, projection, updateBook } from './book'
+import { watchState } from './watchlist'
 
 const codes = Object.keys(TRIAL_NAMES) as TrialCode[]
-const trialFormat = 'stair-strategy-trial'
 const cnyDay = (now = Date.now()) => new Date(now + 8 * 3600000).toISOString().slice(0, 10)
 const initialMarks = (snapshot: TrialSnapshot): TrialMarks =>
   Object.fromEntries(
@@ -32,6 +36,10 @@ const initialMarks = (snapshot: TrialSnapshot): TrialMarks =>
 const quarter = (day: string) => day.slice(0, 4) + '-' + Math.ceil(Number(day.slice(5, 7)) / 3)
 
 export const activeTrial = computed(() => bookState.data.strategyTrials?.[0])
+export const trialSourceAccounts = computed(() => {
+  const accounts = bookState.data.accounts.map(({ id, name }) => ({ id, name }))
+  return accounts.length > 1 ? [{ id: '', name: '全部账户' }, ...accounts] : accounts
+})
 export const trialActual = computed(() => {
   const trial = activeTrial.value
   return trial && projectTrial(trial.snapshot, trial.actual, trial.marks)
@@ -45,40 +53,64 @@ export const trialStatus = ref('')
 export const trialBusy = ref(false)
 let refresh: Promise<void> | undefined
 
-/** 只导入期初快照，后续记录从现有账本备份恢复。 */
-export async function importTrialSnapshot(text: string): Promise<void> {
-  assertBackupSize(text)
-  const data = JSON.parse(text.replace(/^\uFEFF/, '')) as {
-    format?: string
-    snapshot?: TrialSnapshot
+/** 优先采用最新已确认的收盘价或净值，缓存保留其实际报价日期。 */
+export async function previewTrialAccount(accountId: string): Promise<TrialAccountPreview> {
+  await initializeBook()
+  const marks: TrialMarks = {}
+  for (const code of codes) {
+    const quote = watchState.cache[TRIAL_INSTRUMENT_IDS[code]]?.quote
+    if (quote) marks[code] = { price: quote.value, date: quote.date.slice(0, 10) }
   }
-  if (data?.format !== trialFormat || !data.snapshot) throw new Error('请选择拾阶的策略期初文件')
-  validateTrialSnapshot(data.snapshot)
-  const { startDate, cash, positions } = data.snapshot
-  const snapshot: TrialSnapshot = { startDate, cash, positions }
+  const preview = buildTrialAccountPreview(
+    bookState.data,
+    projection.value,
+    accountId,
+    cnyDay(),
+    marks,
+  )
+  if (!preview.positions.length) return preview
+  const market = await fetchTrialMarket().catch(() => undefined)
+  for (const code of codes) {
+    const mark = market?.marks[code]
+    if (mark && mark.date >= (marks[code]?.date ?? '')) marks[code] = mark
+  }
+  return buildTrialAccountPreview(bookState.data, projection.value, accountId, cnyDay(), marks)
+}
+
+/** 锁定用户确认的期初快照，保存前重新核对来源账户是否发生变化。 */
+export async function startTrialFromAccount(preview: TrialAccountPreview): Promise<void> {
+  const snapshot = preview.snapshot
+  if (!snapshot) throw new Error('请先核对完整的期初持仓与报价')
   await updateBook((book) => {
     if (book.strategyTrials?.length) throw new Error('已有策略对照，期初持仓已锁定')
+    if (snapshot.startDate !== cnyDay()) throw new Error('日期已变化，请重新预览账户')
+    const current = buildTrialAccountPreview(
+      book,
+      projectBook(book),
+      preview.accountId,
+      snapshot.startDate,
+      initialMarks(snapshot),
+    )
+    if (
+      !current.snapshot ||
+      current.accountName !== preview.accountName ||
+      JSON.stringify(current.snapshot) !== JSON.stringify(snapshot) ||
+      JSON.stringify(current.skipped) !== JSON.stringify(preview.skipped)
+    )
+      throw new Error('账户持仓或现金已变化，请重新预览')
     book.strategyTrials = [
       {
         id: newId('trial'),
         version: 1,
-        snapshot,
+        snapshot: current.snapshot,
         actual: [],
         model: [],
-        marks: initialMarks(snapshot),
+        marks: initialMarks(current.snapshot),
         notices: [],
         processed: [],
       },
     ]
   })
-}
-
-/** 文件选择走应用现有本机读写入口。 */
-export async function importTrialFile(): Promise<boolean> {
-  const file = await chooseBackupFile()
-  if (!file) return false
-  await importTrialSnapshot(file.text)
-  return true
 }
 
 /** 导出完整账本格式，按原有备份流程可以将对照记录恢复到新设备。 */

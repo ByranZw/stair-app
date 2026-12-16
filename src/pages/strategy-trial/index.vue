@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, shallowRef } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import AppIcon from '../../components/AppIcon.vue'
 import AppPicker from '../../components/AppPicker.vue'
@@ -12,17 +12,20 @@ import { usePageSheetBack } from '../../composables/useSheetBack'
 import { D, formatMoney, today } from '../../domain/money'
 import { projectTrial, TRIAL_NAMES, TRIAL_TARGETS } from '../../domain/strategy-trial'
 import type { TrialCode, TrialEvent } from '../../domain/strategy-trial'
+import { bookState } from '../../state/book'
 import {
   activeTrial,
   deleteTrialActivity,
   exportTrialFile,
-  importTrialFile,
+  previewTrialAccount,
   recordTrialActivity,
   refreshTrial,
+  startTrialFromAccount,
   trialActions,
   trialActual,
   trialBusy,
   trialModel,
+  trialSourceAccounts,
   trialStatus,
 } from '../../state/strategy-trial'
 
@@ -58,6 +61,15 @@ const formError = ref('')
 const showBaseline = ref(false)
 const showRules = ref(false)
 const currentDate = ref(today())
+const selectedSourceId = ref<string>()
+const accountPreview = shallowRef<Awaited<ReturnType<typeof previewTrialAccount>>>()
+const sourceIndex = computed(() =>
+  Math.max(
+    0,
+    trialSourceAccounts.value.findIndex(({ id }) => id === selectedSourceId.value),
+  ),
+)
+const sourceAccount = computed(() => trialSourceAccounts.value[sourceIndex.value])
 const form = reactive({
   kind: 'buy' as TrialEvent['kind'],
   code: instruments[0].code,
@@ -135,6 +147,41 @@ async function act(run: () => Promise<unknown>): Promise<void> {
   } finally {
     busy.value = false
   }
+}
+
+/** 切换来源后清除旧预览，使确认操作始终对应当前账户。 */
+function selectSource(event: { detail: { value: string } }): void {
+  const account = trialSourceAccounts.value[Number(event.detail.value)]
+  if (!account || busy.value) return
+  selectedSourceId.value = account.id
+  accountPreview.value = undefined
+  pageError.value = ''
+}
+
+/** 行情与账本校验完成后展示期初预览，创建时再次核对源账户快照。 */
+function showAccountPreview(): void {
+  const account = sourceAccount.value
+  if (!account) return
+  void act(async () => {
+    accountPreview.value = undefined
+    accountPreview.value = await previewTrialAccount(account.id)
+  })
+}
+
+/** 用已经确认的预览创建对照，由常规刷新读取首批策略信号。 */
+function createTrial(): void {
+  const preview = accountPreview.value
+  if (!preview?.snapshot || preview.accountId !== sourceAccount.value?.id) return
+  void act(async () => {
+    await startTrialFromAccount(preview)
+    accountPreview.value = undefined
+    await refreshTrial()
+  })
+}
+
+/** 账户尚未建账时，把用户带到现有账户入口补充持仓。 */
+function goToAccounts(): void {
+  uni.switchTab({ url: '/pages/account/index' })
 }
 
 /** 回到页面立即检查，数据源与时间约束由策略状态统一判断。 */
@@ -222,12 +269,87 @@ async function removeEvent(event: TrialEvent): Promise<void> {
     <view v-if="pageError" class="card trial-error" role="alert">{{ pageError }}</view>
     <view v-if="!activeTrial || !snapshot" class="card trial-import">
       <view class="product-icon"><AppIcon name="plan" /></view>
-      <view class="trial-heading">从同一份持仓开始</view>
-      <text class="muted">导入期初快照，记录自己的买卖，并跟踪策略的模拟成交。</text>
-      <button class="primary full" :disabled="busy || trialBusy" @click="act(importTrialFile)">
-        导入期初持仓
-      </button>
-      <view class="sub">已有账本备份可从「我的」恢复。</view>
+      <view class="trial-heading">从现有账户开始</view>
+      <view v-if="!bookState.ready && !pageError" class="sub" role="status">正在读取账户…</view>
+      <template v-else-if="sourceAccount">
+        <view class="field trial-source-field"
+          >来源账户
+          <AppPicker
+            title="选择来源账户"
+            :range="trialSourceAccounts"
+            range-key="name"
+            :value="sourceIndex"
+            :disabled="busy || trialBusy || trialSourceAccounts.length === 1"
+            @change="selectSource"
+          >
+            <view class="picker-trigger">{{ sourceAccount.name }}</view>
+          </AppPicker>
+        </view>
+        <button class="secondary full" :disabled="busy || trialBusy" @click="showAccountPreview">
+          {{ busy ? '处理中…' : accountPreview ? '更新预览' : '预览期初持仓' }}
+        </button>
+        <view v-if="accountPreview" class="trial-preview">
+          <view class="row">
+            <text class="trial-heading">期初预览</text>
+            <text class="small muted">{{ accountPreview.startDate }}</text>
+          </view>
+          <view class="trial-kv"
+            ><text>账户现金</text
+            ><text class="num">¥{{ formatMoney(accountPreview.cash) }}</text></view
+          >
+          <view class="trial-kv"
+            ><text>对照期初总市值</text
+            ><text class="num">{{
+              accountPreview.value === undefined ? '—' : `¥${formatMoney(accountPreview.value)}`
+            }}</text></view
+          >
+          <view
+            v-for="position in accountPreview.positions"
+            :key="position.code"
+            class="trial-action"
+          >
+            <view class="trial-action-detail">
+              <view class="trial-action-name"
+                >{{ TRIAL_NAMES[position.code] }} · {{ position.code }}</view
+              >
+              <view class="sub">{{
+                position.price && position.priceDate
+                  ? `${position.priceDate} · ¥${position.price}`
+                  : '待补行情'
+              }}</view>
+            </view>
+            <text class="num"
+              >{{ position.qty }} {{ position.code === '600989' ? '股' : '份' }}</text
+            >
+          </view>
+          <view v-if="accountPreview.skipped.length" class="trial-preview-note small muted">
+            本次对照未纳入
+            {{ accountPreview.skipped.map((item) => `${item.name}（${item.code}）`).join('、') }}。
+          </view>
+          <view v-if="accountPreview.missing.length" class="trial-preview-note small trial-error">
+            等待 {{ accountPreview.missing.join('、') }} 的行情，稍后可更新预览。
+          </view>
+          <view
+            v-if="accountPreview.issue"
+            class="trial-preview-note small trial-error"
+            role="alert"
+            >{{ accountPreview.issue }}</view
+          >
+          <button
+            class="primary full"
+            :disabled="busy || trialBusy || !accountPreview.snapshot"
+            @click="createTrial"
+          >
+            确认创建策略对照
+          </button>
+        </view>
+      </template>
+      <template v-else-if="bookState.ready">
+        <view class="sub">先在账户页建立账户并录入持仓。</view>
+        <button class="primary full" :disabled="busy || trialBusy" @click="goToAccounts">
+          前往账户
+        </button>
+      </template>
     </view>
 
     <template v-else>
@@ -731,6 +853,18 @@ async function removeEvent(event: TrialEvent): Promise<void> {
 }
 .trial-import .primary {
   margin-top: 16px;
+}
+.trial-source-field {
+  margin-top: 12px;
+}
+.trial-preview {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 12px;
+}
+.trial-preview-note {
+  margin-top: 9px;
+  overflow-wrap: anywhere;
 }
 .trial-error {
   color: #9a3836;
