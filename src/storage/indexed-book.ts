@@ -7,7 +7,7 @@ import type { BookStorage, Recovery } from './book-storage'
 /** 浏览器账本使用真实IndexedDB事务，升级失败不清库、不回退到localStorage。 */
 export async function openIndexedBook(name = 'stair-ledger'): Promise<BookStorage> {
   const database = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(name, 3)
+    const request = indexedDB.open(name, 4)
     request.onupgradeneeded = () => {
       const db = request.result
       if (!db.objectStoreNames.contains('meta')) {
@@ -40,6 +40,7 @@ export async function openIndexedBook(name = 'stair-ledger'): Promise<BookStorag
         for (const table of entityTables) {
           const request = tx.objectStore(table).getAll()
           request.onsuccess = () => {
+            if (table === 'strategyTrials' && !request.result.length) return
             Object.assign(book, { [table]: request.result })
           }
         }

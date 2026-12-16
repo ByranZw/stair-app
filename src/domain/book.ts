@@ -1,4 +1,5 @@
 import type { Instrument } from './market'
+import type { StrategyTrial } from './strategy-trial-record'
 
 /** 账户的现金基准明确到日，不能把当前余额与基准之前的交易重复相加。 */
 export interface Account {
@@ -90,6 +91,7 @@ export interface Book {
   cashFlows: CashFlow[]
   plans: Plan[]
   corporateActions?: CorporateAction[]
+  strategyTrials?: StrategyTrial[]
 }
 /** 成交投影保存当时成本快照，用于历史卖出盈亏，不能回填当前均价。 */
 export interface TradeResult {

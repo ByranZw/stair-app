@@ -4,6 +4,7 @@ import type { Account, Book, CorporateAction, Plan, Projection, Trade } from './
 import { positionKey } from './book'
 import { appendPlanEvent, planSnapshot, validatePlanHistory } from './plan-history'
 import { D, decimalInput, derivedPrice, money, validDate } from './money'
+import { validateStrategyTrial } from './strategy-trial-record'
 
 /** 更正基准后完整重放历史；不生成虚假转入，校验失败绝不修改调用方账本。 */
 export function correctAccount(
@@ -44,6 +45,7 @@ export function validateBook(book: Book): void {
     book.cashFlows,
     book.plans,
     book.corporateActions || [],
+    book.strategyTrials ?? [],
   ]) {
     if (!Array.isArray(rows)) throw new Error('账本结构不完整')
     const ids = new Set<string>()
@@ -60,6 +62,8 @@ export function validateBook(book: Book): void {
       ids.add(row.id)
     }
   }
+  if ((book.strategyTrials?.length ?? 0) > 1) throw new Error('账本只能保留一项策略对照')
+  for (const trial of book.strategyTrials ?? []) validateStrategyTrial(trial)
   for (const account of book.accounts) {
     if (typeof account.name !== 'string' || !account.name.trim() || account.name.length > 30)
       throw new Error('账户名称为1至30字')

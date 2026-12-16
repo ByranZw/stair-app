@@ -31,6 +31,12 @@
       }
     },
     {
+      "path": "pages/strategy-trial/index",
+      "style": {
+        "navigationStyle": "custom"
+      }
+    },
+    {
       "path": "pages/detail/index",
       "style": {
         "navigationStyle": "custom"

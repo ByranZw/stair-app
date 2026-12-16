@@ -20,6 +20,7 @@ export const entityTables = [
   'cashFlows',
   'plans',
   'corporateActions',
+  'strategyTrials',
 ] as const
 
 /** 恢复操作前的最后一份账本，与替换操作同事务保存，仅保留最近一次。 */

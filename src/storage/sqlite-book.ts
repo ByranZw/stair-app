@@ -84,12 +84,13 @@ export async function openSqliteBook(): Promise<BookStorage> {
           if (metadata.schema !== 1) throw new Error('账本版本不支持，请勿覆盖原数据')
           const book: Book = emptyBook()
           book.revision = metadata.revision
-          for (const table of entityTables)
-            Object.assign(book, {
-              [table]: (await select(`SELECT * FROM ${table}`)).map((row) =>
-                JSON.parse(row.payload),
-              ),
-            })
+          for (const table of entityTables) {
+            const rows = (await select(`SELECT * FROM ${table}`)).map((row) =>
+              JSON.parse(row.payload),
+            )
+            if (table === 'strategyTrials' && !rows.length) continue
+            Object.assign(book, { [table]: rows })
+          }
           validateBook(book)
           await transaction('commit')
           return book

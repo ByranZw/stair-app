@@ -19,6 +19,7 @@ import AppToast from '../../components/AppToast.vue'
 import CapitalSummary from '../../components/CapitalSummary.vue'
 import { planReminders } from '../../state/plan-reminders'
 import { refreshAll, watchState } from '../../state/watchlist'
+import { activeTrial, trialActions } from '../../state/strategy-trial'
 const actions = ref<InstanceType<typeof BookActions>>()
 const reminders = computed(() =>
   planReminders.value.filter((row) => row.actionable || row.kind === 'blocked'),
@@ -57,6 +58,10 @@ function detail(plan: Plan): void {
   uni.navigateTo({
     url: `/pages/detail/index?id=${encodeURIComponent(plan.instrumentId)}&accountId=${encodeURIComponent(plan.accountId)}&planId=${encodeURIComponent(plan.id)}`,
   })
+}
+/** 对照实验使用独立的期初快照，从计划页进入完整记录与提醒。 */
+function openTrial(): void {
+  uni.navigateTo({ url: '/pages/strategy-trial/index' })
 }
 /** 无成交基准时不从平均成本猜测下个买点。 */
 function nextBuy(plan: Plan): string {
@@ -130,6 +135,19 @@ function outcome(plan: Plan) {
       @funding="actions?.open('funding')"
       @accounts="actions?.open('accounts')"
     />
+    <button class="card row full trial-entry" @click="openTrial">
+      <view class="plan-head">
+        <view class="product-icon"><AppIcon name="plan" /></view>
+        <view>
+          <view class="asset-name">两年策略对照</view>
+          <view class="sub">{{
+            activeTrial ? '查看盈亏、提醒和交易记录' : '导入期初持仓并开始对照'
+          }}</view>
+        </view>
+      </view>
+      <text v-if="trialActions.length" class="badge">{{ trialActions.length }} 项待执行</text>
+      <text v-else class="blue">›</text>
+    </button>
     <view v-if="!visiblePlans.length" class="card empty"
       ><view class="empty-icon"><AppIcon name="plan" /></view
       ><view class="empty-title">暂无投资计划</view><view>从自选选择标的，独立设置本轮预算。</view
@@ -264,6 +282,9 @@ function outcome(plan: Plan) {
 </template>
 
 <style scoped>
+.trial-entry {
+  text-align: left;
+}
 .plan-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
