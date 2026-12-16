@@ -15,7 +15,11 @@ import {
 } from '../domain/strategy-trial'
 import type { StrategyTrial } from '../domain/strategy-trial-record'
 import { chooseBackupFile, saveBackupFile } from '../services/backup-file'
-import { fetchTrialMarket, type TrialMarket } from '../services/strategy-trial-market'
+import {
+  fetchTrialMarket,
+  fetchTrialSessions,
+  type TrialMarket,
+} from '../services/strategy-trial-market'
 import { bookState, exportBook, initializeBook, newId, updateBook } from './book'
 
 const codes = Object.keys(TRIAL_NAMES) as TrialCode[]
@@ -49,8 +53,9 @@ export async function importTrialSnapshot(text: string): Promise<void> {
     snapshot?: TrialSnapshot
   }
   if (data?.format !== trialFormat || !data.snapshot) throw new Error('请选择拾阶的策略期初文件')
-  const snapshot = data.snapshot
-  validateTrialSnapshot(snapshot)
+  validateTrialSnapshot(data.snapshot)
+  const { startDate, cash, positions } = data.snapshot
+  const snapshot: TrialSnapshot = { startDate, cash, positions }
   await updateBook((book) => {
     if (book.strategyTrials?.length) throw new Error('已有策略对照，期初持仓已锁定')
     book.strategyTrials = [
@@ -143,11 +148,7 @@ function fill(
 function mergeTrialMarks(trial: StrategyTrial, market: TrialMarket): void {
   for (const code of codes) {
     const mark = market.marks[code]
-    if (
-      mark &&
-      mark.date >= (trial.marks[code]?.date ?? trial.snapshot.startDate) &&
-      mark.date <= trial.snapshot.endDate
-    )
+    if (mark && mark.date >= (trial.marks[code]?.date ?? trial.snapshot.startDate))
       trial.marks[code] = mark
   }
 }
@@ -168,14 +169,7 @@ function collectDividends(trial: StrategyTrial, market: TrialMarket, through: st
       }
       const paid = hint.paymentDate
       const registered = hint.registrationDate
-      if (
-        !paid ||
-        !registered ||
-        paid > through ||
-        paid > trial.snapshot.endDate ||
-        !hint.cashPerShare
-      )
-        continue
+      if (!paid || !registered || paid > through || !hint.cashPerShare) continue
       const id = `dividend-${code}-${hint.date}`
       if (trial.model.some((event) => event.id === id)) continue
       const eligible = projectTrial(
@@ -212,7 +206,6 @@ function previewQuarter(trial: StrategyTrial, market: TrialMarket): TrialAction[
   if (
     !market.closed ||
     market.day <= trial.snapshot.startDate ||
-    market.day >= trial.snapshot.endDate ||
     quarter(market.day) === quarter(next.toISOString().slice(0, 10))
   )
     return []
@@ -240,13 +233,7 @@ function previewQuarter(trial: StrategyTrial, market: TrialMarket): TrialAction[
 function actOnPremium(trial: StrategyTrial, market: TrialMarket): void {
   const day = market.day
   const key = 'overseas:' + day
-  if (
-    !market.tradable ||
-    !market.live ||
-    market.live.date !== day ||
-    trial.processed.includes(key) ||
-    day > trial.snapshot.endDate
-  )
+  if (!market.tradable || !market.live || market.live.date !== day || trial.processed.includes(key))
     return
   const marks: TrialMarks = { ...trial.marks, '513500': market.live }
   const candidates = planTrial(trial.snapshot, trial.model, marks, 'overseas', market.premium)
@@ -273,6 +260,18 @@ export function refreshTrial(): Promise<void> {
   return refresh
 }
 
+/** 从已完成调仓之后的季度开始补历史，老账本长时间未打开也能衔接。 */
+function calendarStart(trial: StrategyTrial): string {
+  const latest = trial.processed
+    .filter((key) => /^quarter:\d{4}-[1-4]$/.test(key))
+    .sort()
+    .pop()
+  if (!trial.processed.includes('initial') || !latest) return trial.snapshot.startDate
+  const [, year, part] = /^quarter:(\d{4})-([1-4])$/.exec(latest)!
+  const nextQuarter = new Date(Date.UTC(Number(year), 3 * Number(part), 1))
+  return nextQuarter.toISOString().slice(0, 10)
+}
+
 /** 按交易日补记应执行的批次，所有新增流水和提醒在同一事务落盘。 */
 async function runRefresh(): Promise<void> {
   trialBusy.value = true
@@ -281,8 +280,11 @@ async function runRefresh(): Promise<void> {
     const trial = activeTrial.value
     if (!trial) return
     const current = await fetchTrialMarket()
-    const sessions = (current.sessions ?? [current.day]).filter(
-      (day) => day > trial.snapshot.startDate && day <= trial.snapshot.endDate,
+    const recent = current.sessions?.length ? current.sessions : [current.day]
+    const from = calendarStart(trial)
+    const prior = from < recent[0] ? await fetchTrialSessions(from, recent[0]) : []
+    const sessions = [...new Set([...prior, ...recent])].filter(
+      (day) => day > trial.snapshot.startDate,
     )
     const todo: {
       key: string
@@ -310,9 +312,6 @@ async function runRefresh(): Promise<void> {
       pending.market = pending.day === current.day ? current : await fetchTrialMarket(pending.day)
       if (pending.kind === 'quarter') pending.signal = await fetchTrialMarket(pending.since)
     }
-    const last = [...sessions].pop()
-    const finalMarket =
-      current.day > trial.snapshot.endDate && last ? await fetchTrialMarket(last) : current
     let noticesBefore = 0
     let waiting = false
     let newActions: TrialAction[] = []
@@ -381,8 +380,8 @@ async function runRefresh(): Promise<void> {
             : '季末信号 · 下一交易日开盘价/正式净值',
         )
       }
-      collectDividends(draft, current, finalMarket.day)
-      mergeTrialMarks(draft, finalMarket)
+      collectDividends(draft, current, current.day)
+      mergeTrialMarks(draft, current)
       if (
         !waiting &&
         draft.processed.includes('initial') &&
@@ -403,13 +402,11 @@ async function runRefresh(): Promise<void> {
       ? '等待本次调仓需要的开盘价或正式净值'
       : updated?.notices.some((notice) => notice.id.startsWith('split-'))
         ? '份额折算待核对，策略模拟已暂停'
-        : cnyDay() > trial.snapshot.endDate
-          ? '对照期已结束，估值截至最后一个有效交易日'
-          : '行情已核对 · ' +
-            finalMarket.day +
-            (current.premium === undefined
-              ? ' · 等待有效溢价报价'
-              : ` · 标普参考溢价 ${(100 * current.premium).toFixed(2)}%`)
+        : '行情已核对 · ' +
+          current.day +
+          (current.premium === undefined
+            ? ' · 等待有效溢价报价'
+            : ` · 标普参考溢价 ${(100 * current.premium).toFixed(2)}%`)
     if ((updated?.notices.length ?? 0) > noticesBefore)
       uni.showToast({ title: '策略对照有新提醒', icon: 'none' })
   } catch (error) {

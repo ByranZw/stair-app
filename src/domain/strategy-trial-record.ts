@@ -62,7 +62,6 @@ export function validateStrategyTrial(trial: StrategyTrial): void {
     if (!Object.prototype.hasOwnProperty.call(TRIAL_NAMES, code) || !mark)
       throw new Error('策略行情标的无效')
     validDate(mark.date)
-    if (mark.date > trial.snapshot.endDate) throw new Error('行情超出对照期')
     decimalInput(mark.price, '估值单价')
   }
   projectTrial(trial.snapshot, trial.actual, trial.marks)

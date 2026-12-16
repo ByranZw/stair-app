@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createBackup, readBackup } from '../src/domain/backup'
+import { emptyBook } from '../src/domain/book'
 import {
   planTrial,
   projectTrial,
@@ -16,7 +18,6 @@ function fixture(): { snapshot: TrialSnapshot; marks: TrialMarks } {
   return {
     snapshot: {
       startDate: date,
-      endDate: '2028-12-16',
       cash: '55000',
       positions: [
         { code: '510300', qty: '5000', unitCost: '6', price: '5', priceDate: date },
@@ -85,7 +86,7 @@ test('买入不得使用负现金，卖出不能超持仓，同日先售后买�
   assert.equal(projectTrial(snapshot, [sell, buy]).cash, '0.00')
 })
 
-test('缺少成交后的新行情不把旧报价当作完整收益，试验结束后的行情不改变终值', () => {
+test('缺少成交后的新行情不把旧报价当作完整收益', () => {
   const { snapshot, marks } = fixture()
   const events: TrialEvent[] = [
     { id: '1', kind: 'buy', date: '2026-12-17', code: '513500', qty: '100', price: '2.99' },
@@ -96,11 +97,52 @@ test('缺少成交后的新行情不把旧报价当作完整收益，试验结�
   const valid = { ...marks, '513500': { price: '3.01', date: '2026-12-17' } }
   assert.equal(projectTrial(snapshot, events, valid).pnl, '2.00')
   assert.equal(projectTrial(snapshot, events, valid).complete, true)
-  const expired = { ...marks, '513500': { price: '5', date: '2028-12-17' } }
-  assert.equal(projectTrial(snapshot, events, expired).pnl, '0.00')
-  assert.equal(projectTrial(snapshot, events, expired).complete, false)
-  assert.throws(() => projectTrial(snapshot, [{ ...events[0], date: '2028-12-17' }]), /超出/)
+  assert.throws(() => projectTrial(snapshot, [{ ...events[0], date: '2026-12-15' }]), /早于期初/)
   assert.throws(() => validateTrialSnapshot({ ...snapshot, startDate: '2026-02-30' }), /无效/)
+})
+
+test('旧版备份沿用期初快照和历史流水，超过原截止日仍可估值及记账', () => {
+  const { snapshot } = fixture()
+  const legacy = {
+    ...snapshot,
+    startDate: '2020-12-16',
+    endDate: '2022-12-16',
+    positions: snapshot.positions.map((position) => ({ ...position, priceDate: '2020-12-16' })),
+  }
+  const original: TrialEvent = { id: 'old', date: '2020-12-17', kind: 'income', amount: '5' }
+  const trade: TrialEvent = {
+    id: 'later',
+    date: '2022-12-19',
+    kind: 'buy',
+    code: '513500',
+    qty: '100',
+    price: '2',
+    fee: '1',
+  }
+  const marks: TrialMarks = {
+    '510300': { price: '5', date: '2022-12-19' },
+    '008114': { price: '2', date: '2022-12-19' },
+    '513130': { price: '1', date: '2022-12-19' },
+    '513500': { price: '3', date: '2022-12-19' },
+  }
+  const book = emptyBook()
+  book.strategyTrials = [
+    {
+      id: 'trial-legacy',
+      version: 1,
+      snapshot: legacy,
+      actual: [original, trade],
+      model: [original],
+      marks,
+      notices: [],
+      processed: [],
+    },
+  ]
+  const restored = readBackup(createBackup(book)).book.strategyTrials![0]
+  assert.deepEqual(restored.snapshot, legacy)
+  assert.deepEqual(restored.actual, [original, trade])
+  assert.equal(projectTrial(restored.snapshot, restored.actual, restored.marks).pnl, '104.00')
+  assert.equal(projectTrial(restored.snapshot, restored.model, restored.marks).pnl, '5.00')
 })
 
 test('初始调仓先清单股、减超配，保留偏差不足五个百分点的红利基金', () => {

@@ -74,11 +74,6 @@ const instrumentIndex = computed(() => instruments.findIndex(({ code }) => code 
 const snapshot = computed(() => activeTrial.value?.snapshot)
 const baseline = computed(() => snapshot.value && projectTrial(snapshot.value, []))
 const snapshots = computed(() => snapshot.value?.positions ?? [])
-const dateLimit = computed(() => {
-  const end = snapshot.value?.endDate
-  const now = currentDate.value
-  return end && end < now ? end : now
-})
 const resultRows = computed(() => [
   { title: '我的持仓', result: trialActual.value },
   { title: '策略模拟', result: trialModel.value },
@@ -149,11 +144,11 @@ function reload(): void {
 }
 onShow(reload)
 
-/** 录入日期限制在实验周期和今天之间，保存失败时保留用户输入。 */
+/** 从期初日到今天均可补记，保存失败时保留用户输入。 */
 function openForm(): void {
   currentDate.value = today()
   formError.value = ''
-  if (form.date > dateLimit.value) form.date = dateLimit.value
+  if (form.date > currentDate.value) form.date = currentDate.value
   if (snapshot.value && form.date < snapshot.value.startDate) form.date = snapshot.value.startDate
   formVisible.value = true
 }
@@ -213,7 +208,7 @@ async function removeEvent(event: TrialEvent): Promise<void> {
   <view class="screen trial-page">
     <view class="page-head trial-head">
       <button class="trial-back blue" aria-label="返回投资计划" @click="goBack">‹ 返回</button>
-      <view class="page-title">两年策略对照</view>
+      <view class="page-title">策略对照</view>
       <button
         class="circle-btn"
         aria-label="刷新策略行情"
@@ -239,7 +234,7 @@ async function removeEvent(event: TrialEvent): Promise<void> {
       <view class="hero trial-hero">
         <view class="row trial-period">
           <text class="muted">期初总市值</text>
-          <text class="trial-dates">{{ snapshot.startDate }} 至 {{ snapshot.endDate }}</text>
+          <text class="trial-dates">自 {{ snapshot.startDate }} 起 · 持续跟踪</text>
         </view>
         <view class="trial-start num">¥{{ formatMoney(baseline?.value ?? '0') }}</view>
         <view class="trial-difference" v-if="difference !== undefined">
@@ -462,7 +457,7 @@ async function removeEvent(event: TrialEvent): Promise<void> {
             mode="date"
             :value="form.date"
             :start="snapshot.startDate"
-            :end="dateLimit"
+            :end="currentDate"
             @change="form.date = $event.detail.value"
           >
             <view class="picker-trigger">{{ form.date }}</view>

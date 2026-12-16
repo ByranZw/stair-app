@@ -139,7 +139,7 @@ function outcome(plan: Plan) {
       <view class="plan-head">
         <view class="product-icon"><AppIcon name="plan" /></view>
         <view>
-          <view class="asset-name">两年策略对照</view>
+          <view class="asset-name">策略对照</view>
           <view class="sub">{{
             activeTrial ? '查看盈亏、提醒和交易记录' : '导入期初持仓并开始对照'
           }}</view>

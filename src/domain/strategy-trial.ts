@@ -6,7 +6,8 @@ export type TrialCode = '600989' | '513130' | '510300' | '008114' | '513500'
 /** 两条账共用的期初实物和市值快照。 */
 export interface TrialSnapshot {
   startDate: string
-  endDate: string
+  /** 0.1.17 的旧备份字段，新版的记账和估值不使用该日期。 */
+  endDate?: string
   cash: string
   positions: { code: TrialCode; qty: string; unitCost: string; price: string; priceDate: string }[]
 }
@@ -73,7 +74,7 @@ const weightBand = new D('0.05')
 const feeRate = new D('0.0015')
 const maxPremium = 0.01
 
-/** 用严格的日历日期校验窗口，允许尚未到来的试验结束日期。 */
+/** 校验严格的日历日期，便于按交易日重放。 */
 function assertDay(day: string): void {
   if (
     typeof day !== 'string' ||
@@ -90,12 +91,10 @@ function isTrialCode(code: unknown): code is TrialCode {
   return typeof code === 'string' && Object.prototype.hasOwnProperty.call(TRIAL_TARGETS, code)
 }
 
-/** 校验导入窗口、现金和持仓快照后才允许开始试验。 */
+/** 校验期初日期、现金和持仓快照。 */
 export function validateTrialSnapshot(snapshot: TrialSnapshot): void {
   if (!snapshot || !Array.isArray(snapshot.positions)) throw new Error('期初持仓快照无效')
   assertDay(snapshot.startDate)
-  assertDay(snapshot.endDate)
-  if (snapshot.endDate <= snapshot.startDate) throw new Error('结束日期必须晚于起始日期')
   const cash = decimalInput(snapshot.cash, '期初现金', 2, true)
   if (!snapshot.positions.length && cash.isZero()) throw new Error('期初资产必须大于零')
   const seen = new Set<TrialCode>()
@@ -111,7 +110,7 @@ export function validateTrialSnapshot(snapshot: TrialSnapshot): void {
   }
 }
 
-/** 校验单笔录入及跨两年边界，避免错误事件参与收益累计。 */
+/** 校验单笔录入，交易从共同的期初日期开始。 */
 function validateEvent(snapshot: TrialSnapshot, event: TrialEvent, seen: Set<string>): void {
   if (
     !event ||
@@ -123,8 +122,7 @@ function validateEvent(snapshot: TrialSnapshot, event: TrialEvent, seen: Set<str
     throw new Error('操作记录编号无效或重复')
   seen.add(event.id)
   assertDay(event.date)
-  if (event.date < snapshot.startDate || event.date > snapshot.endDate)
-    throw new Error('操作日期超出策略对照期间')
+  if (event.date < snapshot.startDate) throw new Error('操作日期早于期初持仓日期')
   if (event.note !== undefined && (typeof event.note !== 'string' || event.note.length > 500))
     throw new Error('备注最多500字')
   if (event.kind === 'buy' || event.kind === 'sell') {
@@ -196,8 +194,7 @@ export function projectTrial(
       assertDay(observed.date)
       decimalInput(observed.price, '行情价格')
     }
-    const fresh =
-      observed && observed.date <= snapshot.endDate && (!fallback || observed.date >= fallback.date)
+    const fresh = observed && (!fallback || observed.date >= fallback.date)
     const price = fresh ? observed.price : fallback?.price
     if (!fresh && (events.length > 0 || !fallback)) complete = false
     if (price) value = value.plus(qty.times(price))

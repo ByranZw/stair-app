@@ -23,6 +23,7 @@ const exchangeCodes = ['600989', '510300', '513130', '513500'] as const
 const fundCodes = ['510300', '513130', '513500', '008114'] as const
 const tencentPath = '/appstock/app/fqkline/get'
 const freshnessMs = 3 * 60 * 1000
+const dayMs = 24 * 60 * 60 * 1000
 
 /** 对照只读取这五个公开标的的价格、净值和交易日。 */
 export interface TrialMarket {
@@ -113,10 +114,27 @@ async function readDividends(code: (typeof fundCodes)[number]): Promise<Corporat
   return parseCorporateHints(raw, instruments[code])
 }
 
-/** 沪深300 ETF 已有日线的日期用于回补历史成交。 */
-export async function fetchTrialSessions(start: string): Promise<string[]> {
-  const anchor = await readListed('510300', marketDate(start), '', 640)
-  return anchor.history.points.map((point) => point.date)
+/** 将沪深300 ETF的历史日线分段读取，确保较长区间不会被来源的条数上限截断。 */
+export async function fetchTrialSessions(
+  start: string,
+  end = trialShanghaiDay(),
+): Promise<string[]> {
+  const first = Date.parse(marketDate(start))
+  const last = Date.parse(marketDate(end))
+  if (first > last) throw new Error('历史行情起始日期晚于截止日期')
+  const cutoff = Math.min(last, Date.parse(trialShanghaiDay()))
+  const sessions = new Set<string>()
+  for (let cursor = first; cursor <= cutoff; cursor += 365 * dayMs) {
+    const from = new Date(cursor).toISOString().slice(0, 10)
+    const to = new Date(Math.min(cursor + 364 * dayMs, cutoff)).toISOString().slice(0, 10)
+    const anchor = await readListed('510300', from, to, 365)
+    for (const point of anchor.history.points) {
+      if (point.date >= from && point.date <= to && Number(point.volume) > 0) {
+        sessions.add(point.date)
+      }
+    }
+  }
+  return [...sessions].sort()
 }
 
 /** 取指定交易日的原始开收盘价，或当前最新交易日的可用报价。 */
