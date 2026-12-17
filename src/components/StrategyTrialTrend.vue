@@ -47,6 +47,10 @@ const displayDates = computed(() => {
   return points.length ? [points[0].date, points[points.length - 1].date] : []
 })
 const status = computed(() => props.error || props.trend?.waiting || '')
+type PlotTouch = { x?: number; y?: number; clientX?: number; clientY?: number }
+type PlotTouchEvent = { touches: ArrayLike<PlotTouch> }
+let gesture: { x: number; y: number; direction?: 'horizontal' | 'vertical' } | undefined
+let suppressPlotClickUntil = 0
 let mounted = false
 let renderTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -62,13 +66,47 @@ function moveSelection(step: number): void {
   if (point) selectedDate.value = point.date
 }
 
+function plotTouchPoint(event: PlotTouchEvent) {
+  const touch = event.touches[0]
+  const x = touch?.clientX ?? touch?.x
+  const y = touch?.clientY ?? touch?.y
+  if (event.touches.length === 1 && x !== undefined && y !== undefined) return { x, y }
+}
+
+function startPlotGesture(event: PlotTouchEvent): void {
+  gesture = plotTouchPoint(event)
+  suppressPlotClickUntil = 0
+}
+
+/** 横滑查看估值点，纵滑交给页面滚动。 */
+function movePlotGesture(event: PlotTouchEvent): void {
+  const point = plotTouchPoint(event)
+  if (!gesture || !point) return
+  if (!gesture.direction) {
+    const dx = Math.abs(point.x - gesture.x)
+    const dy = Math.abs(point.y - gesture.y)
+    if (Math.max(dx, dy) < 8) return
+    gesture.direction = dx > dy ? 'horizontal' : 'vertical'
+  }
+  if (gesture.direction === 'horizontal') selectFromCanvas(event)
+}
+
+function endPlotGesture(): void {
+  if (gesture?.direction) suppressPlotClickUntil = Date.now() + 350
+  gesture = undefined
+}
+
+function tapPlot(event: unknown): void {
+  if (Date.now() >= suppressPlotClickUntil) selectFromCanvas(event)
+}
+
 /** 按图形的真实横坐标选取最近的共同估值日。 */
 function selectFromCanvas(event: unknown): void {
   const e = event as {
     detail?: { x?: number }
     offsetX?: number
     clientX?: number
-    touches?: Record<string, { x?: number; clientX?: number }>
+    touches?: ArrayLike<PlotTouch>
   }
   const touch = e.touches?.[0]
   uni
@@ -141,7 +179,7 @@ function paint(width: number, points: TrialTrendPoint[]): void {
   const y = (value: number) => bottom - ((value - min) / (max - min)) * (bottom - top)
 
   context.setTextAlign('right')
-  context.setFontSize(9)
+  context.setFontSize(10)
   context.setFillStyle('#617087')
   context.setLineWidth(1)
   context.setStrokeStyle('#e6edf7')
@@ -239,15 +277,16 @@ onBeforeUnmount(() => {
   <view class="card portfolio-trend">
     <view class="row trend-header">
       <view class="trend-title">账户收益走势</view>
-      <view v-if="visible.length" class="trend-ranges" aria-label="走势显示区间">
+      <view v-if="visible.length" class="trend-ranges" role="group" aria-label="走势显示区间">
         <button
           v-for="range in ranges"
           :key="range.days"
+          class="trend-range"
           :class="{ 'selected-range': rangeDays === range.days }"
           :aria-pressed="rangeDays === range.days"
           @click="chooseRange(range.days)"
         >
-          {{ range.label }}
+          <text>{{ range.label }}</text>
         </button>
       </view>
     </view>
@@ -259,9 +298,11 @@ onBeforeUnmount(() => {
         class="return-canvas"
         :style="{ height: `${height}px` }"
         aria-label="我的操作与策略模拟账户累计收益率对照图"
-        @click="selectFromCanvas"
-        @touchstart="selectFromCanvas"
-        @touchmove="selectFromCanvas"
+        @click="tapPlot"
+        @touchstart="startPlotGesture"
+        @touchmove="movePlotGesture"
+        @touchend="endPlotGesture"
+        @touchcancel="endPlotGesture"
       />
       <view v-if="visible.length > 1" class="row trend-axis muted">
         <text>{{ displayDates[0] }}</text>
@@ -273,18 +314,20 @@ onBeforeUnmount(() => {
           <text class="trend-day num">{{ selected.date }}</text>
           <view v-if="visible.length > 1" class="trend-nav">
             <button
+              class="trend-arrow"
               aria-label="上一个估值日"
               :disabled="selectedIndex <= 0"
               @click="moveSelection(-1)"
             >
-              ‹
+              <text aria-hidden="true">‹</text>
             </button>
             <button
+              class="trend-arrow"
               aria-label="下一个估值日"
               :disabled="selectedIndex >= visible.length - 1"
               @click="moveSelection(1)"
             >
-              ›
+              <text aria-hidden="true">›</text>
             </button>
           </view>
         </view>
@@ -330,11 +373,21 @@ onBeforeUnmount(() => {
   border-radius: 8px;
   background: #f3f6fc;
 }
-.trend-ranges button {
-  min-height: 30px;
+.trend-ranges .trend-range,
+.trend-nav .trend-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
   margin: 0;
-  padding: 0 8px;
-  font-size: 11px;
+  padding: 0;
+  line-height: 1.25;
+  text-align: center;
+}
+.trend-ranges .trend-range {
+  padding: 0 7px;
+  font-size: 12px;
   color: #52617b;
   white-space: nowrap;
 }
@@ -343,6 +396,15 @@ onBeforeUnmount(() => {
   color: var(--blue);
   border-radius: 6px;
   font-weight: 650;
+  box-shadow: 0 1px 3px #24355118;
+}
+@media (max-width: 360px) {
+  .trend-ranges {
+    width: 100%;
+  }
+  .trend-ranges .trend-range {
+    flex: 1 1 0;
+  }
 }
 .trend-caption,
 .trend-axis,
@@ -352,6 +414,10 @@ onBeforeUnmount(() => {
 }
 .trend-caption {
   margin-top: 7px;
+}
+.trend-caption,
+.trend-axis {
+  color: #617087;
 }
 .return-canvas {
   display: block;
@@ -367,9 +433,6 @@ onBeforeUnmount(() => {
   border-radius: 10px;
   padding: 8px 10px 9px;
 }
-.trend-date-controls {
-  min-height: 32px;
-}
 .trend-day {
   color: #445573;
   font-size: 12px;
@@ -379,15 +442,16 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 4px;
 }
-.trend-nav button {
-  width: 36px;
-  min-height: 32px;
-  margin: 0;
-  font-size: 20px;
+.trend-nav .trend-arrow {
+  width: 44px;
+  border: 1px solid #e3eaf5;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 22px;
   color: var(--blue);
 }
-.trend-nav button:disabled {
-  color: #98a2b4;
+.trend-nav .trend-arrow:disabled {
+  color: #617087;
 }
 .trend-series {
   display: grid;

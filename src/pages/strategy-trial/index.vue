@@ -466,15 +466,16 @@ async function removeEvent(event: TrialEvent): Promise<void> {
           <view class="trial-heading">交易记录</view>
           <button class="primary trial-add" :disabled="busy" @click="openForm">记一笔</button>
         </view>
-        <view class="trial-tabs">
+        <view class="trial-tabs" role="group" aria-label="交易记录类型">
           <button
             v-for="item in journalTabs"
             :key="item.id"
+            class="trial-tab"
             :class="{ active: item.id === journal }"
             :aria-pressed="item.id === journal"
             @click="switchJournal(item.id)"
           >
-            {{ item.label }}
+            <text>{{ item.label }}</text>
           </button>
         </view>
         <view v-if="!journalRows.length" class="trial-empty muted">
@@ -708,6 +709,14 @@ async function removeEvent(event: TrialEvent): Promise<void> {
   overflow-wrap: anywhere;
   margin: 1px 0 8px;
 }
+@media (max-width: 360px) {
+  .trial-metric {
+    padding-inline: 10px;
+  }
+  .trial-profit {
+    font-size: 17px;
+  }
+}
 .trial-kv {
   display: flex;
   flex-wrap: wrap;
@@ -801,23 +810,33 @@ async function removeEvent(event: TrialEvent): Promise<void> {
   border-radius: 10px;
   margin-bottom: 5px;
 }
-.trial-tabs button {
-  flex: 1;
-  min-height: 31px;
-  border-radius: 7px;
+.trial-tabs .trial-tab,
+.trial-card-head .trial-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin: 0;
   font-size: 12px;
+  line-height: 1.25;
+  text-align: center;
+}
+.trial-tabs .trial-tab {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 6px;
+  border-radius: 7px;
   color: #525e75;
 }
-.trial-tabs button.active {
+.trial-tabs .trial-tab.active {
   background: white;
   color: var(--blue);
   font-weight: 650;
+  box-shadow: 0 1px 3px #24355118;
 }
-.trial-add {
+.trial-card-head .trial-add {
   width: auto;
-  padding: 6px 12px;
-  font-size: 12px;
-  margin: 0;
+  padding: 0 12px;
 }
 .trial-event-note {
   white-space: pre-wrap;
