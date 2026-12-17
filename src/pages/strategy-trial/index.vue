@@ -6,6 +6,7 @@ import AppPicker from '../../components/AppPicker.vue'
 import AppToast from '../../components/AppToast.vue'
 import BottomSheet from '../../components/BottomSheet.vue'
 import PageOverlays from '../../components/PageOverlays.vue'
+import StrategyTrialTrend from '../../components/StrategyTrialTrend.vue'
 import { usePageDialog } from '../../composables/useDialog'
 import { usePageSelection } from '../../composables/useSelection'
 import { usePageSheetBack } from '../../composables/useSheetBack'
@@ -20,6 +21,7 @@ import {
   previewTrialAccount,
   recordTrialActivity,
   refreshTrial,
+  refreshTrialTrend,
   startTrialFromAccount,
   trialActions,
   trialActual,
@@ -27,6 +29,9 @@ import {
   trialModel,
   trialSourceAccounts,
   trialStatus,
+  trialTrend,
+  trialTrendBusy,
+  trialTrendError,
 } from '../../state/strategy-trial'
 
 const dialog = usePageDialog()
@@ -397,6 +402,13 @@ async function removeEvent(event: TrialEvent): Promise<void> {
       </view>
       <text class="trial-caption muted">对照盈亏以期初市值为基准，扣除资金净转入。</text>
 
+      <StrategyTrialTrend
+        :trend="trialTrend"
+        :loading="trialTrendBusy"
+        :error="trialTrendError"
+        @retry="refreshTrialTrend(true)"
+      />
+
       <view class="card trial-alerts">
         <view class="row trial-card-head">
           <view class="trial-heading">策略提醒</view>
@@ -544,9 +556,8 @@ async function removeEvent(event: TrialEvent): Promise<void> {
                 holding.mark ? holding.mark.date + ' · ' + holding.mark.price + ' 元' : '期初参考价'
               }}</view>
             </view>
-            <text class="num">{{ holding.actual }}</text><text class="num">{{
-              holding.model
-            }}</text>
+            <text class="num">{{ holding.actual }}</text
+            ><text class="num">{{ holding.model }}</text>
           </view>
         </template>
       </view>

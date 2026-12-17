@@ -142,12 +142,8 @@ function settlement(gross: Decimal): Decimal {
   return new D(money(gross))
 }
 
-/** 按日期和同日录入顺序重放，期初成本仅用于展示历史持仓成本。 */
-export function projectTrial(
-  snapshot: TrialSnapshot,
-  events: TrialEvent[],
-  marks: TrialMarks = {},
-): TrialResult {
+/** 同一份账可以一次估值，也可以随交易日向前逐笔重放。 */
+export function replayTrialEvents(snapshot: TrialSnapshot, events: TrialEvent[]) {
   validateTrialSnapshot(snapshot)
   if (!Array.isArray(events)) throw new Error('操作记录格式无效')
   let cash = new D(snapshot.cash)
@@ -162,25 +158,43 @@ export function projectTrial(
   }
   const seen = new Set<string>()
   for (const event of events) validateEvent(snapshot, event, seen)
-  for (const event of [...events].sort((a, b) => a.date.localeCompare(b.date))) {
-    if (event.kind === 'buy' || event.kind === 'sell') {
-      const code = event.code!
-      const qty = new D(event.qty!)
-      const before = shares[code] ?? new D(0)
-      const gross = settlement(qty.times(event.price!))
-      const fee = new D(event.fee ?? '0')
-      shares[code] = event.kind === 'buy' ? before.plus(qty) : before.minus(qty)
-      if (shares[code]!.lt(0)) throw new Error(`${TRIAL_NAMES[code]}卖出数量超过持仓`)
-      cash = cash.plus(event.kind === 'buy' ? gross.neg().minus(fee) : gross.minus(fee))
-      lastMarks[code] = { price: event.price!, date: event.date }
-    } else {
-      const signed = new D(event.amount!).times(event.kind === 'withdraw' ? -1 : 1)
-      cash = cash.plus(signed)
-      if (event.kind !== 'income') netFlows = netFlows.plus(signed)
-    }
-    if (cash.lt(0)) throw new Error(`${event.date}记录导致可用现金不足`)
+  const ordered = [...events].sort((a, b) => a.date.localeCompare(b.date))
+  let next = 0
+  return {
+    baseline,
+    advance(through?: string) {
+      while (next < ordered.length && (through === undefined || ordered[next].date <= through)) {
+        const event = ordered[next++]
+        if (event.kind === 'buy' || event.kind === 'sell') {
+          const code = event.code!
+          const qty = new D(event.qty!)
+          const before = shares[code] ?? new D(0)
+          const gross = settlement(qty.times(event.price!))
+          const fee = new D(event.fee ?? '0')
+          shares[code] = event.kind === 'buy' ? before.plus(qty) : before.minus(qty)
+          if (shares[code]!.lt(0)) throw new Error(`${TRIAL_NAMES[code]}卖出数量超过持仓`)
+          cash = cash.plus(event.kind === 'buy' ? gross.neg().minus(fee) : gross.minus(fee))
+          lastMarks[code] = { price: event.price!, date: event.date }
+        } else {
+          const signed = new D(event.amount!).times(event.kind === 'withdraw' ? -1 : 1)
+          cash = cash.plus(signed)
+          if (event.kind !== 'income') netFlows = netFlows.plus(signed)
+        }
+        if (cash.lt(0)) throw new Error(`${event.date}记录导致可用现金不足`)
+      }
+      return { cash, netFlows, shares, lastMarks }
+    },
   }
+}
 
+/** 按日期和同日录入顺序重放，期初成本仅用于展示历史持仓成本。 */
+export function projectTrial(
+  snapshot: TrialSnapshot,
+  events: TrialEvent[],
+  marks: TrialMarks = {},
+): TrialResult {
+  const ledger = replayTrialEvents(snapshot, events)
+  const { cash, netFlows, shares, lastMarks } = ledger.advance()
   const positions: TrialResult['positions'] = {}
   let value = cash
   let complete = true
@@ -203,7 +217,7 @@ export function projectTrial(
     cash: money(cash),
     positions,
     value: money(value),
-    pnl: money(value.minus(baseline).minus(netFlows)),
+    pnl: money(value.minus(ledger.baseline).minus(netFlows)),
     netFlows: money(netFlows),
     complete,
   }

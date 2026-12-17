@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { projectBook } from '../domain/ledger'
 import { D, money } from '../domain/money'
 import {
@@ -13,6 +13,7 @@ import {
   type TrialSnapshot,
 } from '../domain/strategy-trial'
 import type { StrategyTrial } from '../domain/strategy-trial-record'
+import { buildTrialTrend } from '../domain/strategy-trial-trend'
 import {
   buildTrialAccountPreview,
   TRIAL_INSTRUMENT_IDS,
@@ -20,8 +21,10 @@ import {
 } from '../domain/strategy-trial-account'
 import { saveBackupFile } from '../services/backup-file'
 import {
+  fetchTrialCloseHistory,
   fetchTrialMarket,
   fetchTrialSessions,
+  type TrialCloseHistory,
   type TrialMarket,
 } from '../services/strategy-trial-market'
 import { bookState, exportBook, initializeBook, newId, projection, updateBook } from './book'
@@ -52,6 +55,115 @@ export const trialActions = ref<TrialAction[]>([])
 export const trialStatus = ref('')
 export const trialBusy = ref(false)
 let refresh: Promise<void> | undefined
+
+/** 收盘行情是可重建缓存，交易流水继续以账本为准。 */
+interface TrialTrendCache extends TrialCloseHistory {
+  trialId: string
+  startDate: string
+}
+
+const trendCacheKey = 'stair-trial-close-history-v1'
+const trendHistory = shallowRef<TrialTrendCache>()
+const trendMarket = shallowRef<{ trialId: string; day: string }>()
+export const trialTrendBusy = ref(false)
+export const trialTrendError = ref('')
+let trendRequest: Promise<void> | undefined
+let trendLastCheck = 0
+
+export const trialTrend = computed(() => {
+  const trial = activeTrial.value
+  if (!trial) return
+  const history = trendHistory.value?.trialId === trial.id ? trendHistory.value : undefined
+  return buildTrialTrend(
+    trial.snapshot,
+    trial.actual,
+    trial.model,
+    history?.sessions ?? [],
+    history?.marksByDate ?? {},
+  )
+})
+
+/** 同一期初的缓存可离线展示，恢复或新建另一项对照后重新读取行情。 */
+function loadTrendHistory(trial: StrategyTrial): void {
+  if (trendHistory.value?.trialId === trial.id) return
+  trendHistory.value = {
+    trialId: trial.id,
+    startDate: trial.snapshot.startDate,
+    sessions: [],
+    marksByDate: {},
+  }
+  trendLastCheck = 0
+  try {
+    const saved = uni.getStorageSync(trendCacheKey) as Partial<TrialTrendCache> | undefined
+    if (
+      saved?.trialId === trial.id &&
+      saved.startDate === trial.snapshot.startDate &&
+      Array.isArray(saved.sessions) &&
+      saved.marksByDate &&
+      typeof saved.marksByDate === 'object' &&
+      !Array.isArray(saved.marksByDate)
+    )
+      trendHistory.value = {
+        ...trendHistory.value,
+        sessions: saved.sessions,
+        marksByDate: saved.marksByDate,
+      }
+  } catch {
+    // 缓存失败可以重新从行情恢复。
+  }
+}
+
+/** 追加新的收盘估值，或从第一处缺行情日期补齐；手动重试可跳过间隔。 */
+export function refreshTrialTrend(force = false): Promise<void> {
+  if (trendRequest) return trendRequest
+  trendRequest = runTrendRefresh(force).finally(() => {
+    trendRequest = undefined
+  })
+  return trendRequest
+}
+
+/** 走势使用同日收盘价，加载期间保留已经绘制的共同历史。 */
+async function runTrendRefresh(force: boolean): Promise<void> {
+  try {
+    await initializeBook()
+    const trial = activeTrial.value
+    if (!trial) return
+    loadTrendHistory(trial)
+    if (trendMarket.value?.trialId !== trial.id) await refreshTrial()
+    if (activeTrial.value?.id !== trial.id || trendMarket.value?.trialId !== trial.id) {
+      trialTrendError.value = '暂未取得已收盘交易日，稍后可重试'
+      return
+    }
+    const end = trendMarket.value.day
+    const through = trialTrend.value?.through ?? trial.snapshot.startDate
+    if (end <= through || (!force && Date.now() - trendLastCheck < 3 * 60 * 1000)) return
+    trialTrendBusy.value = true
+    trialTrendError.value = ''
+    trendLastCheck = Date.now()
+    const start = new Date(Date.parse(through) + 86400000).toISOString().slice(0, 10)
+    const incoming = await fetchTrialCloseHistory(start, end)
+    const previous = trendHistory.value
+    if (activeTrial.value?.id !== trial.id || previous?.trialId !== trial.id) return
+    const marksByDate = { ...previous.marksByDate }
+    for (const [day, marks] of Object.entries(incoming.marksByDate))
+      marksByDate[day] = { ...marksByDate[day], ...marks }
+    const next = {
+      ...previous,
+      sessions: [...new Set([...previous.sessions, ...incoming.sessions, end])].sort(),
+      marksByDate,
+    }
+    trendHistory.value = next
+    try {
+      uni.setStorageSync(trendCacheKey, next)
+    } catch {
+      // 缓存空间不足时仍显示本次核对的行情。
+    }
+  } catch {
+    trialTrendError.value = '走势行情暂时无法读取，稍后可重试'
+  } finally {
+    trialTrendBusy.value = false
+  }
+}
 
 /** 优先采用最新已确认的收盘价或净值，缓存保留其实际报价日期。 */
 export async function previewTrialAccount(accountId: string): Promise<TrialAccountPreview> {
@@ -311,8 +423,15 @@ async function runRefresh(): Promise<void> {
     await initializeBook()
     const trial = activeTrial.value
     if (!trial) return
+    loadTrendHistory(trial)
     const current = await fetchTrialMarket()
     const recent = current.sessions?.length ? current.sessions : [current.day]
+    trendMarket.value = {
+      trialId: trial.id,
+      day: current.closed
+        ? current.day
+        : (recent.filter((day) => day < current.day).pop() ?? trial.snapshot.startDate),
+    }
     const from = calendarStart(trial)
     const prior = from < recent[0] ? await fetchTrialSessions(from, recent[0]) : []
     const sessions = [...new Set([...prior, ...recent])].filter(
@@ -441,6 +560,7 @@ async function runRefresh(): Promise<void> {
             : ` · 标普参考溢价 ${(100 * current.premium).toFixed(2)}%`)
     if ((updated?.notices.length ?? 0) > noticesBefore)
       uni.showToast({ title: '策略对照有新提醒', icon: 'none' })
+    void refreshTrialTrend()
   } catch (error) {
     trialStatus.value = error instanceof Error ? error.message : '策略行情暂时不可用'
   } finally {

@@ -1,6 +1,7 @@
 import type { CorporateHint, Instrument } from '../domain/market'
 import type { TrialCode, TrialMark, TrialMarks } from '../domain/strategy-trial'
 import { parseCorporateHints } from './corporate-hints'
+import { readFundHistory } from './fund-history'
 import { marketDate, parseEtf, parseFund, price, record } from './parsers'
 import { parseStock } from './stocks'
 import { requestJson, requestText } from './transport'
@@ -36,6 +37,12 @@ export interface TrialMarket {
   closed: boolean
   sessions?: string[]
   dividends?: Partial<Record<TrialCode, CorporateHint[]>>
+}
+
+/** 两条账户曲线共用同一交易日历和真实收盘估值。 */
+export interface TrialCloseHistory {
+  sessions: string[]
+  marksByDate: Record<string, TrialMarks>
 }
 
 /** 国内交易日与设备时区无关。 */
@@ -114,19 +121,28 @@ async function readDividends(code: (typeof fundCodes)[number]): Promise<Corporat
   return parseCorporateHints(raw, instruments[code])
 }
 
-/** 将沪深300 ETF的历史日线分段读取，确保较长区间不会被来源的条数上限截断。 */
-export async function fetchTrialSessions(
-  start: string,
-  end = trialShanghaiDay(),
-): Promise<string[]> {
+/** 按有界区间查询，既满足场内条数上限，也留足正式净值页数。 */
+function trialHistoryRanges(start: string, end: string): { from: string; to: string }[] {
   const first = Date.parse(marketDate(start))
   const last = Date.parse(marketDate(end))
   if (first > last) throw new Error('历史行情起始日期晚于截止日期')
   const cutoff = Math.min(last, Date.parse(trialShanghaiDay()))
-  const sessions = new Set<string>()
+  const ranges: { from: string; to: string }[] = []
   for (let cursor = first; cursor <= cutoff; cursor += 365 * dayMs) {
     const from = new Date(cursor).toISOString().slice(0, 10)
     const to = new Date(Math.min(cursor + 364 * dayMs, cutoff)).toISOString().slice(0, 10)
+    ranges.push({ from, to })
+  }
+  return ranges
+}
+
+/** 从沪深300 ETF的实际成交日生成日历，不用日期推算节假日。 */
+export async function fetchTrialSessions(
+  start: string,
+  end = trialShanghaiDay(),
+): Promise<string[]> {
+  const sessions = new Set<string>()
+  for (const { from, to } of trialHistoryRanges(start, end)) {
     const anchor = await readListed('510300', from, to, 365)
     for (const point of anchor.history.points) {
       if (point.date >= from && point.date <= to && Number(point.volume) > 0) {
@@ -135,6 +151,45 @@ export async function fetchTrialSessions(
     }
   }
   return [...sessions].sort()
+}
+
+/** 走势只读取未复权收盘价和所属日正式净值，缺失日交给估值层处理。 */
+export async function fetchTrialCloseHistory(
+  start: string,
+  end: string,
+): Promise<TrialCloseHistory> {
+  const sessions = new Set<string>()
+  const marksByDate: Record<string, TrialMarks> = {}
+  for (const { from, to } of trialHistoryRanges(start, end)) {
+    const [listed, fund] = await Promise.all([
+      Promise.allSettled(exchangeCodes.map((code) => readListed(code, from, to, 365))),
+      readFundHistory(instruments['008114'], 365, (page) =>
+        requestJson(
+          'fund-nav',
+          `/f10/lsjz?fundCode=008114&pageIndex=${page}&pageSize=20&startDate=${from}&endDate=${to}`,
+        ),
+      ).catch(() => undefined),
+    ])
+    // 没有基准交易日历不能默默跳过一段时间。
+    if (listed[1].status === 'rejected') throw listed[1].reason
+    for (const [index, row] of listed.entries()) {
+      if (row.status !== 'fulfilled') continue
+      const code = exchangeCodes[index]
+      for (const point of row.value.history.points) {
+        const confirmed =
+          point.date < trialShanghaiDay() || row.value.quote.date >= `${point.date} 15:00:00`
+        if (!confirmed || point.date < from || point.date > to || Number(point.volume) <= 0)
+          continue
+        if (code === '510300') sessions.add(point.date)
+        ;(marksByDate[point.date] ??= {})[code] = { date: point.date, price: point.value }
+      }
+    }
+    for (const point of fund?.history.points ?? []) {
+      if (point.date >= from && point.date <= to)
+        (marksByDate[point.date] ??= {})['008114'] = { date: point.date, price: point.value }
+    }
+  }
+  return { sessions: [...sessions].sort(), marksByDate }
 }
 
 /** 取指定交易日的原始开收盘价，或当前最新交易日的可用报价。 */

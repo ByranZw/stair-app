@@ -1,11 +1,66 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  fetchTrialCloseHistory,
   fetchTrialMarket,
   fetchTrialSessions,
   isTrialLiveQuote,
   parseTrialPremium,
 } from '../src/services/strategy-trial-market'
+
+test('账户走势采用实际交易日收盘价和正式净值，排除未收盘行情', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-17T14:00:00+08:00'))
+  const environment = globalThis as typeof globalThis & { uni: typeof uni }
+  const previous = environment.uni
+  environment.uni = {
+    request(options: { url: string; success: (result: unknown) => void }) {
+      const code = /param=sh(\d{6})/.exec(options.url)?.[1]
+      const quote = Object.assign(Array<string>(82).fill(''), {
+        2: code,
+        3: '4.11',
+        4: '4.07',
+        30: '20261217140000',
+      })
+      const raw = code
+        ? {
+            code: 0,
+            data: {
+              [`sh${code}`]: {
+                qt: { [`sh${code}`]: quote },
+                day: [
+                  ['2026-12-16', '4.04', '4.07', '4.08', '4.03', '10000'],
+                  ['2026-12-17', '4.06', '4.11', '4.12', '4.03', '10000'],
+                ],
+              },
+            },
+          }
+        : {
+            ErrCode: 0,
+            PageIndex: 1,
+            TotalCount: 1,
+            Data: {
+              LSJZList: [{ FSRQ: '2026-12-16', DWJZ: '1.77' }],
+            },
+          }
+      options.success({ statusCode: 200, data: JSON.stringify(raw) })
+    },
+  } as unknown as typeof uni
+  try {
+    const history = await fetchTrialCloseHistory('2026-12-16', '2026-12-17')
+    assert.deepEqual(history.sessions, ['2026-12-16'])
+    assert.deepEqual(history.marksByDate['2026-12-16']['510300'], {
+      date: '2026-12-16',
+      price: '4.07',
+    })
+    assert.deepEqual(history.marksByDate['2026-12-16']['008114'], {
+      date: '2026-12-16',
+      price: '1.77',
+    })
+    assert.equal(history.marksByDate['2026-12-17'], undefined)
+  } finally {
+    environment.uni = previous
+  }
+})
 
 test('只在沪市交易时段用同日新鲜报价的参考净值计算溢价', () => {
   const now = Date.parse('2026-12-16T10:01:00+08:00')
