@@ -292,18 +292,22 @@ onBeforeUnmount(() => {
     </view>
     <template v-if="selected">
       <view class="trend-caption muted">自期初累计收益率 · 剔除出入金影响</view>
-      <canvas
-        :id="canvasId"
-        :canvas-id="canvasId"
-        class="return-canvas"
-        :style="{ height: `${height}px` }"
-        aria-label="我的操作与策略模拟账户累计收益率对照图"
-        @click="tapPlot"
+      <view
+        class="trend-plot"
         @touchstart="startPlotGesture"
         @touchmove="movePlotGesture"
         @touchend="endPlotGesture"
         @touchcancel="endPlotGesture"
-      />
+      >
+        <canvas
+          :id="canvasId"
+          :canvas-id="canvasId"
+          class="return-canvas"
+          :style="{ height: `${height}px` }"
+          aria-label="我的操作与策略模拟账户累计收益率对照图"
+          @click="tapPlot"
+        />
+      </view>
       <view v-if="visible.length > 1" class="row trend-axis muted">
         <text>{{ displayDates[0] }}</text>
         <text>{{ displayDates[1] }}</text>
@@ -419,10 +423,12 @@ onBeforeUnmount(() => {
 .trend-axis {
   color: #617087;
 }
+.trend-plot {
+  touch-action: pan-y;
+}
 .return-canvas {
   display: block;
   width: 100%;
-  touch-action: pan-y;
 }
 .trend-axis {
   margin: 0 10px 10px 49px;
