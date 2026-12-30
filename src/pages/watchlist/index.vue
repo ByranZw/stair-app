@@ -20,6 +20,8 @@ import { showToast } from '../../state/feedback'
 import SearchField from '../../components/SearchField.vue'
 import BottomSheet from '../../components/BottomSheet.vue'
 import HistoryChart from '../../components/HistoryChart.vue'
+import MarketIndexOverview from '../../components/MarketIndexOverview.vue'
+const marketOverview = ref<InstanceType<typeof MarketIndexOverview>>()
 const searching = ref(false),
   query = ref(''),
   type = ref<'ETF' | 'FUND' | 'STOCK'>('ETF'),
@@ -60,6 +62,7 @@ const chartVisible = ref(true)
 // Tab保留页面实例；隐藏时停止Canvas测量，避免用详情页上下文查询迷你图。
 onShow(() => {
   chartVisible.value = true
+  void marketOverview.value?.refresh()
   hidden.value = uni.getStorageSync('stair-hide-assets') === true
 })
 onHide(() => {
@@ -153,6 +156,7 @@ function quote(id: string): string {
       ><button class="circle-btn" aria-label="搜索并添加自选" @click="searching = true">
         <AppIcon name="plus" /></button
     ></view>
+    <MarketIndexOverview ref="marketOverview" />
     <view class="chips"
       ><button
         v-for="label in ['全部', 'ETF', '股票', '场外基金', '积存金']"

@@ -108,3 +108,36 @@ export function buildTrialTrend(
   }
   return { points, through }
 }
+
+/** 指数只按共同估值日比较，基准日保留采用的实际收盘日期。 */
+export interface TrialBenchmark {
+  baseDate: string
+  returns: ReadonlyMap<string, number>
+}
+
+/** 回看常规休市和长假，缓存与基准搜索共用相同边界。 */
+export function trialBenchmarkHistoryStart(start: string): string {
+  return new Date(Date.parse(start) - 14 * 86_400_000).toISOString().slice(0, 10)
+}
+
+/** 期初遇到休市沿用此前最近一次收盘，后续缺报的日期留空。 */
+export function buildTrialBenchmark(
+  points: readonly TrialTrendPoint[],
+  closes: ReadonlyMap<string, string>,
+): TrialBenchmark | undefined {
+  const start = points[0]?.date
+  if (!start) return
+  const earliest = trialBenchmarkHistoryStart(start)
+  let baseDate = ''
+  for (const date of closes.keys()) {
+    if (date >= earliest && date <= start && date > baseDate) baseDate = date
+  }
+  const base = closes.get(baseDate)
+  if (!base) return
+  const returns = new Map([[start, 0]])
+  for (const { date } of points.slice(1)) {
+    const close = closes.get(date)
+    if (close) returns.set(date, new D(close).div(base).minus(1).times(100).toNumber())
+  }
+  return { baseDate, returns }
+}

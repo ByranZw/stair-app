@@ -46,6 +46,26 @@ export function parseSearch(raw: unknown, type: 'ETF' | 'FUND'): Instrument[] {
     ]
   })
 }
+/** 腾讯未复权日线共用相同的交易日、收盘点位和 OHLC 校验。 */
+export function parseTencentDailyRows(raw: unknown, label: string) {
+  if (!Array.isArray(raw)) throw new Error(`${label}历史数据缺失`)
+  return raw
+    .map((row) => {
+      if (!Array.isArray(row) || row.length < 6) throw new Error(`${label}历史数据格式错误`)
+      const open = price(row[1]),
+        close = price(row[2]),
+        high = price(row[3]),
+        low = price(row[4])
+      if (!/^\d+(?:\.\d+)?$/.test(String(row[5]))) throw new Error(`${label}成交量无效`)
+      if (
+        Number(high) < Math.max(Number(open), Number(close)) ||
+        Number(low) > Math.min(Number(open), Number(close))
+      )
+        throw new Error(`${label}日K高低价不一致`)
+      return { date: marketDate(row[0]), value: close, open, high, low, volume: String(row[5]) }
+    })
+    .sort((a, b) => a.date.localeCompare(b.date))
+}
 /** 腾讯UTF-8日线携带即时字段，免去执行远端JS或混淆GBK编码。 */
 export function parseEtf(raw: unknown, instrument: Instrument): { quote: Quote; history: History } {
   const body = record(raw)
@@ -58,23 +78,7 @@ export function parseEtf(raw: unknown, instrument: Instrument): { quote: Quote; 
   const time = String(fields[30])
   if (!/^\d{14}$/.test(time)) throw new Error('ETF报价时间缺失')
   const date = `${time.slice(0, 4)}-${time.slice(4, 6)}-${time.slice(6, 8)} ${time.slice(8, 10)}:${time.slice(10, 12)}:${time.slice(12, 14)}`
-  if (!Array.isArray(node.day)) throw new Error('ETF历史数据缺失')
-  const points = node.day
-    .map((row) => {
-      if (!Array.isArray(row) || row.length < 6) throw new Error('ETF历史数据格式错误')
-      const open = price(row[1]),
-        close = price(row[2]),
-        high = price(row[3]),
-        low = price(row[4])
-      if (!/^\d+(?:\.\d+)?$/.test(String(row[5]))) throw new Error('ETF成交量无效')
-      if (
-        Number(high) < Math.max(Number(open), Number(close)) ||
-        Number(low) > Math.min(Number(open), Number(close))
-      )
-        throw new Error('ETF日K高低价不一致')
-      return { date: marketDate(row[0]), value: close, open, high, low, volume: String(row[5]) }
-    })
-    .sort((a, b) => a.date.localeCompare(b.date))
+  const points = parseTencentDailyRows(node.day, 'ETF')
   const fetchedAt = new Date().toISOString()
   return {
     quote: {

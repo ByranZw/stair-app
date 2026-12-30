@@ -13,6 +13,7 @@ const props = defineProps<{
   candles?: boolean
   minute?: boolean
   active?: boolean
+  referenceOnly?: boolean
 }>()
 const emit = defineEmits<{ selectTrade: [id: string] }>()
 const instance = getCurrentInstance(),
@@ -396,7 +397,8 @@ watch(
       ><button @click="zoom(1.5)" aria-label="缩小图表">−</button
       ><button @click="pan(-1)" aria-label="查看更晚区间">›</button>
       <button :class="{ active: moving }" @click="moving = !moving">
-        {{ moving ? '移动中' : '指针' }}</button><button @click="toggleExpanded">
+        {{ moving ? '移动中' : '指针' }}</button
+      ><button @click="toggleExpanded">
         {{ expanded ? '退出全屏' : '全屏' }}
       </button>
     </view>
@@ -409,7 +411,7 @@ watch(
     <canvas
       :id="canvasId"
       :canvas-id="canvasId"
-      :disable-scroll="true"
+      :disable-scroll="!referenceOnly || moving || expanded"
       :style="{ width: '100%', height: height + 'px' }"
       @click="tap"
       @touchstart="touchStart"
@@ -419,14 +421,15 @@ watch(
       ><text>{{ visible[0].startDate || visible[0].date }}</text
       ><text>{{ visible[visible.length - 1].date }}</text></view
     >
-    <view v-if="!mini && (!minute || references?.length)" class="chart-lines"
+    <view v-if="!mini && !referenceOnly && (!minute || references?.length)" class="chart-lines"
       ><button :class="{ active: showCost }" @click="showCost = !showCost">成本线</button
       ><button :class="{ active: showBuy }" @click="showBuy = !showBuy">下一买点</button
       ><button :class="{ active: showSell }" @click="showSell = !showSell">止盈线</button></view
     >
-    <view v-if="expanded" class="tip"
-      >双指缩放；切换移动后单指平移。点击 B / S 查看成交，同位置记录可重复点击切换。</view
-    >
+    <view v-if="expanded" class="tip">
+      双指缩放；切换移动后单指平移。
+      <text v-if="!referenceOnly">点击 B / S 查看成交，同位置记录可重复点击切换。</text>
+    </view>
   </view>
 </template>
 <style scoped>

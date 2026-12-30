@@ -10,6 +10,7 @@ import StrategyTrialTrend from '../../components/StrategyTrialTrend.vue'
 import { usePageDialog } from '../../composables/useDialog'
 import { usePageSelection } from '../../composables/useSelection'
 import { usePageSheetBack } from '../../composables/useSheetBack'
+import { useTrialBenchmark } from '../../composables/useTrialBenchmark'
 import { D, formatMoney, today } from '../../domain/money'
 import { projectTrial, TRIAL_NAMES, TRIAL_TARGETS } from '../../domain/strategy-trial'
 import type { TrialCode, TrialEvent } from '../../domain/strategy-trial'
@@ -37,6 +38,14 @@ import {
 const dialog = usePageDialog()
 usePageSheetBack()
 usePageSelection()
+const {
+  enabled: benchmarkEnabled,
+  benchmark,
+  loading: benchmarkLoading,
+  error: benchmarkError,
+  refresh: refreshBenchmark,
+  setEnabled: setBenchmarkEnabled,
+} = useTrialBenchmark(activeTrial, trialTrend)
 
 const instruments = Object.entries(TRIAL_NAMES).map(([code, name]) => ({
   code: code as TrialCode,
@@ -193,6 +202,7 @@ function goToAccounts(): void {
 function reload(): void {
   currentDate.value = today()
   void act(refreshTrial)
+  void refreshBenchmark()
 }
 onShow(reload)
 
@@ -406,7 +416,13 @@ async function removeEvent(event: TrialEvent): Promise<void> {
         :trend="trialTrend"
         :loading="trialTrendBusy"
         :error="trialTrendError"
+        :benchmark-enabled="benchmarkEnabled"
+        :benchmark="benchmark"
+        :benchmark-loading="benchmarkLoading"
+        :benchmark-error="benchmarkError"
         @retry="refreshTrialTrend(true)"
+        @toggle-benchmark="setBenchmarkEnabled"
+        @retry-benchmark="refreshBenchmark"
       />
 
       <view class="card trial-alerts">

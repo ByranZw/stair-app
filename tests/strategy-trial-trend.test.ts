@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { TrialEvent, TrialMarks, TrialSnapshot } from '../src/domain/strategy-trial'
-import { buildTrialTrend } from '../src/domain/strategy-trial-trend'
+import { buildTrialBenchmark, buildTrialTrend } from '../src/domain/strategy-trial-trend'
 
 const snapshot: TrialSnapshot = {
   startDate: '2026-12-18',
@@ -86,4 +86,24 @@ test('清仓当天净转出超过上一日资产仍保留卖出收益，空仓�
     trend.points.map((point) => point.modelReturn),
     [0, 10, 10],
   )
+})
+
+test('沪深300按共同期初归一化，休市回看之前收盘且后续缺报价时留空', () => {
+  const weekend = { ...snapshot, startDate: '2026-12-19' }
+  const { points } = buildTrialTrend(weekend, [], [], sessions, prices)
+  const benchmark = buildTrialBenchmark(
+    points,
+    new Map([
+      ['2026-12-17', '4000'],
+      ['2026-12-18', '4200'],
+      [second, '4410'],
+      ['2026-12-23', '5000'],
+    ]),
+  )
+  assert.equal(benchmark?.baseDate, '2026-12-18')
+  assert.deepEqual(Array.from(benchmark?.returns ?? []), [
+    [weekend.startDate, 0],
+    [second, 5],
+  ])
+  assert.equal(buildTrialBenchmark(points, new Map([[first, '4250']])), undefined)
 })

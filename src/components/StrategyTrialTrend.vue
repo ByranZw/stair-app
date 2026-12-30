@@ -1,10 +1,26 @@
 <script setup lang="ts">
 import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { formatMoney } from '../domain/money'
-import type { TrialTrendPoint, TrialTrendResult } from '../domain/strategy-trial-trend'
+import type {
+  TrialBenchmark,
+  TrialTrendPoint,
+  TrialTrendResult,
+} from '../domain/strategy-trial-trend'
 
-const props = defineProps<{ trend?: TrialTrendResult; loading: boolean; error: string }>()
-const emit = defineEmits<{ retry: [] }>()
+const props = defineProps<{
+  trend?: TrialTrendResult
+  loading: boolean
+  error: string
+  benchmarkEnabled: boolean
+  benchmark?: TrialBenchmark
+  benchmarkLoading: boolean
+  benchmarkError: string
+}>()
+const emit = defineEmits<{
+  retry: []
+  toggleBenchmark: [enabled: boolean]
+  retryBenchmark: []
+}>()
 const instance = getCurrentInstance()
 const canvasId = `trial-trend-${instance?.uid}`
 const ranges = [
@@ -14,8 +30,17 @@ const ranges = [
 ]
 const rangeDays = ref(30)
 const selectedDate = ref('')
-const lineKeys = ['actualReturn', 'modelReturn'] as const
-const colors = { actualReturn: '#2858df', modelReturn: '#9b591b' }
+const indexReturns = computed(() => (props.benchmarkEnabled ? props.benchmark?.returns : undefined))
+const series = [
+  {
+    color: '#7250b3',
+    dash: [1, 4],
+    radius: 3,
+    value: (p: TrialTrendPoint) => indexReturns.value?.get(p.date),
+  },
+  { color: '#2858df', dash: [], radius: 4.5, value: (p: TrialTrendPoint) => p.actualReturn },
+  { color: '#9b591b', dash: [5, 4], radius: 2.5, value: (p: TrialTrendPoint) => p.modelReturn },
+]
 const height = 174
 const left = 49
 const right = 10
@@ -34,6 +59,14 @@ const selectedIndex = computed(() => {
   return index < 0 ? visible.value.length - 1 : index
 })
 const selected = computed(() => visible.value[selectedIndex.value])
+const indexReturn = computed(() => selected.value && indexReturns.value?.get(selected.value.date))
+const benchmarkStatus = computed(() => {
+  if (props.benchmarkLoading) return '正在补充沪深300行情…'
+  if (props.benchmarkError) return props.benchmarkError
+  if (props.benchmark) return `腾讯财经 · 收盘点位 · 基准 ${props.benchmark.baseDate}`
+  if (visible.value.length <= 1) return '共同估值更新后显示沪深300对照'
+  return '暂无沪深300期初收盘点位'
+})
 const summary = computed(() => {
   const point = selected.value
   if (!point) return ''
@@ -153,20 +186,30 @@ function percent(value: number): string {
   return `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
 }
 
+/** 对照差值保留方向，单位由界面统一标为百分点。 */
+function gap(value: number): string {
+  if (Math.abs(value) < 0.005) return '0.00'
+  return `${value > 0 ? '+' : '−'}${Math.abs(value).toFixed(2)}`
+}
+
 /** 收益金额保留正负号，正负与曲线颜色独立。 */
 function pnl(value: string): string {
   return `${Number(value) < 0 ? '−' : Number(value) > 0 ? '+' : ''}¥${formatMoney(value.replace(/^-/, ''))}`
 }
 
-/** 用实际日期间隔绘制两条收益线，十字线吸附在有估值的数据点上。 */
+/** 指数缺收盘点位时断开参考线，账户曲线仍按原有估值日绘制。 */
 function paint(width: number, points: TrialTrendPoint[]): void {
   const context = uni.createCanvasContext(canvasId, instance?.proxy)
   context.clearRect(0, 0, width, height)
   let min = Number.POSITIVE_INFINITY
   let max = Number.NEGATIVE_INFINITY
-  for (const point of points) {
-    min = Math.min(min, point.actualReturn, point.modelReturn)
-    max = Math.max(max, point.actualReturn, point.modelReturn)
+  for (const { value } of series) {
+    for (const point of points) {
+      const amount = value(point)
+      if (amount === undefined) continue
+      min = Math.min(min, amount)
+      max = Math.max(max, amount)
+    }
   }
   const padding = Math.max(0.075, (max - min) * 0.12)
   min -= padding
@@ -213,21 +256,29 @@ function paint(width: number, points: TrialTrendPoint[]): void {
     context.stroke()
     context.setLineDash([], 0)
   }
-  for (const key of lineKeys) {
-    context.setStrokeStyle(colors[key])
+  for (const { color, dash, radius, value } of series) {
+    context.setStrokeStyle(color)
     context.setLineWidth(2)
-    if (key === 'modelReturn') context.setLineDash([5, 4], 0)
+    context.setLineDash(dash, 0)
     context.beginPath()
-    points.forEach((entry, index) => {
-      if (index) context.lineTo(x(entry), y(entry[key]))
-      else context.moveTo(x(entry), y(entry[key]))
-    })
+    let connected = false
+    for (const entry of points) {
+      const amount = value(entry)
+      if (amount === undefined) {
+        connected = false
+        continue
+      }
+      if (connected) context.lineTo(x(entry), y(amount))
+      else context.moveTo(x(entry), y(amount))
+      connected = true
+    }
     context.stroke()
     context.setLineDash([], 0)
-    if (point) {
-      context.setFillStyle(colors[key])
+    const selectedAmount = point && value(point)
+    if (point && selectedAmount !== undefined) {
+      context.setFillStyle(color)
       context.beginPath()
-      context.arc(x(point), y(point[key]), key === 'actualReturn' ? 4.5 : 2.5, 0, Math.PI * 2)
+      context.arc(x(point), y(selectedAmount), radius, 0, Math.PI * 2)
       context.fill()
     }
   }
@@ -260,7 +311,7 @@ function scheduleDraw(): void {
   }, 24)
 }
 
-watch([visible, selected], scheduleDraw, { flush: 'post' })
+watch([visible, selected, indexReturns], scheduleDraw, { flush: 'post' })
 onMounted(() => {
   mounted = true
   uni.onWindowResize(scheduleDraw)
@@ -291,7 +342,20 @@ onBeforeUnmount(() => {
       </view>
     </view>
     <template v-if="selected">
-      <view class="trend-caption muted">自期初累计收益率 · 剔除出入金影响</view>
+      <view class="trend-options row">
+        <text class="trend-caption">自期初累计 · 剔除出入金</text>
+        <button
+          class="benchmark-toggle"
+          :class="{ 'benchmark-enabled': benchmarkEnabled }"
+          role="switch"
+          :aria-checked="benchmarkEnabled"
+          aria-label="沪深300参考线"
+          @click="emit('toggleBenchmark', !benchmarkEnabled)"
+        >
+          <text class="benchmark-track" aria-hidden="true" />
+          <text>沪深300参考</text>
+        </button>
+      </view>
       <view
         class="trend-plot"
         @touchstart="startPlotGesture"
@@ -304,7 +368,11 @@ onBeforeUnmount(() => {
           :canvas-id="canvasId"
           class="return-canvas"
           :style="{ height: `${height}px` }"
-          aria-label="我的操作与策略模拟账户累计收益率对照图"
+          :aria-label="
+            indexReturns
+              ? '我的操作、策略模拟及沪深300累计收益率对照图'
+              : '我的操作与策略模拟账户累计收益率对照图'
+          "
           @click="tapPlot"
         />
       </view>
@@ -345,7 +413,40 @@ onBeforeUnmount(() => {
           <text class="num">{{ percent(selected.modelReturn) }}</text>
           <text class="num trend-money">{{ pnl(selected.modelPnl) }}</text>
         </view>
+        <template v-if="benchmarkEnabled">
+          <view class="trend-series">
+            <text><text class="trend-legend benchmark-legend" />沪深300</text>
+            <text class="num">{{ indexReturn === undefined ? '—' : percent(indexReturn) }}</text>
+            <text class="trend-money">A 股参考</text>
+          </view>
+          <view v-if="indexReturn !== undefined" class="benchmark-comparison">
+            <text>较沪深300（百分点）</text>
+            <view class="benchmark-differences">
+              <text
+                >我的操作
+                <text class="num">{{ gap(selected.actualReturn - indexReturn) }}</text></text
+              >
+              <text
+                >策略模拟
+                <text class="num">{{ gap(selected.modelReturn - indexReturn) }}</text></text
+              >
+            </view>
+          </view>
+          <view v-else-if="benchmark && !benchmarkLoading" class="benchmark-comparison">
+            暂缺该日沪深300收盘点位
+          </view>
+        </template>
         <view class="trend-lead" aria-live="polite">{{ summary }}</view>
+      </view>
+      <view v-if="benchmarkEnabled" class="trend-status" role="status">
+        <text>{{ benchmarkStatus }}</text>
+        <button
+          v-if="!benchmarkLoading && (benchmarkError || (benchmark && indexReturn === undefined))"
+          class="blue trend-retry"
+          @click="emit('retryBenchmark')"
+        >
+          重试
+        </button>
       </view>
     </template>
     <view v-else class="trend-empty muted" role="status">
@@ -423,6 +524,45 @@ onBeforeUnmount(() => {
 .trend-axis {
   color: #617087;
 }
+.trend-options {
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+.trend-options .trend-caption {
+  margin-top: 0;
+}
+.trend-options .benchmark-toggle {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  min-height: 44px;
+  margin-left: auto;
+  padding: 0 2px;
+  background: transparent;
+  color: #52617b;
+  font-size: 11px;
+}
+.benchmark-track {
+  display: inline-flex;
+  align-items: center;
+  width: 26px;
+  height: 15px;
+  padding: 2px;
+  border-radius: 12px;
+  background: #74839a;
+}
+.benchmark-track::after {
+  content: '';
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+}
+.benchmark-enabled .benchmark-track {
+  justify-content: flex-end;
+  background: #7250b3;
+}
 .trend-plot {
   touch-action: pan-y;
 }
@@ -461,7 +601,7 @@ onBeforeUnmount(() => {
 }
 .trend-series {
   display: grid;
-  grid-template-columns: minmax(90px, 1fr) minmax(48px, 0.6fr) minmax(82px, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(64px, 0.6fr) minmax(74px, 1fr);
   align-items: center;
   gap: 5px;
   min-height: 26px;
@@ -470,6 +610,9 @@ onBeforeUnmount(() => {
 .trend-series > text:nth-child(n + 2) {
   text-align: right;
   overflow-wrap: anywhere;
+}
+.trend-series > text:nth-child(2) {
+  white-space: nowrap;
 }
 .trend-legend {
   display: inline-block;
@@ -483,8 +626,24 @@ onBeforeUnmount(() => {
 .model-legend {
   border-top: 2px dashed #9b591b;
 }
+.benchmark-legend {
+  border-top: 2px dotted #7250b3;
+}
 .trend-money {
   color: #52617b;
+}
+.benchmark-comparison {
+  border-top: 1px solid #e3eaf5;
+  padding-top: 6px;
+  margin-top: 5px;
+  color: #52617b;
+  font-size: 11px;
+}
+.benchmark-differences {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  color: #34486a;
 }
 .trend-lead {
   border-top: 1px solid #e3eaf5;
@@ -506,7 +665,7 @@ onBeforeUnmount(() => {
   font-size: 11px;
   color: #52617b;
 }
-.trend-status button {
+.trend-status :is(button, .trend-retry) {
   flex: none;
   min-height: 32px;
   margin: 0;

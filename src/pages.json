@@ -37,6 +37,12 @@
       }
     },
     {
+      "path": "pages/market-index/index",
+      "style": {
+        "navigationStyle": "custom"
+      }
+    },
+    {
       "path": "pages/detail/index",
       "style": {
         "navigationStyle": "custom"
